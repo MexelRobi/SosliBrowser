@@ -437,26 +437,26 @@ struct MoreSettingsView: View {
 
                                 Button(action: {
                                     UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                                    engine.refreshPrefsCache()
+                                    engine.verifyPrefsWrite()
                                 }) {
-                                    Text("REFRESH PREFS CACHE (CFPREFSD)")
+                                    Text("VERIFY PREFS WRITE")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
-                                        .foregroundColor(.cyan)
+                                        .foregroundColor(.green)
                                         .frame(maxWidth: .infinity).padding(.vertical, 16)
-                                        .background(Color.cyan.opacity(0.05))
-                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.cyan.opacity(0.3), lineWidth: 0.5))
+                                        .background(Color.green.opacity(0.05))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.green.opacity(0.3), lineWidth: 0.5))
                                 }
 
                                 Button(action: {
-                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                                    engine.testCFPrefsInteraction()
+                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                                    engine.testPrefsCrash()
                                 }) {
-                                    Text("TEST CFPREFS API")
+                                    Text("TEST PREFS CRASH")
                                         .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
-                                        .foregroundColor(.purple)
+                                        .foregroundColor(.red)
                                         .frame(maxWidth: .infinity).padding(.vertical, 16)
-                                        .background(Color.purple.opacity(0.05))
-                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.purple.opacity(0.3), lineWidth: 0.5))
+                                        .background(Color.red.opacity(0.06))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.red.opacity(0.4), lineWidth: 0.5))
                                 }
                             }
                         }

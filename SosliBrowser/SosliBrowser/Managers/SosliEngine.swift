@@ -210,55 +210,92 @@ class SosliEngine: ObservableObject {
         }
     }
 
-    /// Kills cfprefsd so launchd restarts it with an empty cache.
-    /// Manual trigger — call after writing a system plist directly.
-    func refreshPrefsCache() {
+    /// Phase 1: prove we can WRITE into /var/mobile/Library/Preferences.
+    /// Writes a marker plist, reads it back, deletes it again.
+    func verifyPrefsWrite() {
         DispatchQueue.global(qos: .userInitiated).async {
-            let killed = refresh_cfprefsd()
-            DispatchQueue.main.async {
-                self.log.append("\n[SosliEngine] cfprefsd cache refreshed (killed \(killed) instance(s)).")
-                print("[SosliEngine] cfprefsd cache refreshed (killed \(killed))")
-            }
-        }
-    }
+            var out = "\n=== PREFS WRITE VERIFY ==="
+            let dir = "/var/mobile/Library/Preferences"
+            let file = dir + "/com.sosli.writetest.plist"
+            let marker = "writetest_\(Date().timeIntervalSince1970)"
 
-    /// Three-way CFPreferences API test:
-    /// 1. Own separate suite (sanity check, does not touch UserDefaults.standard)
-    /// 2. Synchronize the springboard domain (can we force cfprefsd to reload?)
-    /// 3. Read the springboard key through cfprefsd (is our direct edit visible?)
-    func testCFPrefsInteraction() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            var out = "\n=== CFPREFS API TEST ==="
+            let plist: [String: Any] = ["marker": marker]
+            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) {
+                let writeOK = (try? data.write(to: URL(fileURLWithPath: file), options: .atomic)) != nil
+                out += "\n[Write] \(file): \(writeOK ? "OK" : "FAILED")"
 
-            // Test 1: own suite — write, sync, read back
-            let suite = UserDefaults(suiteName: "com.sosli.cfprefstest")
-            let stamp = "manipulated_\(Date().timeIntervalSince1970)"
-            suite?.set(stamp, forKey: "test_key")
-            let syncOwn = suite?.synchronize() ?? false
-            let readBack = suite?.string(forKey: "test_key") ?? "nil"
-            out += "\n[Test1] Own suite: sync=\(syncOwn) read=\(readBack)"
-
-            // Test 2: synchronize springboard domain — true means cfprefsd
-            // reloaded the domain from disk (our direct edit becomes visible)
-            let syncSB = CFPreferencesAppSynchronize("com.apple.mobiletimer" as CFString)
-            out += "\n[Test2] Springboard sync: \(syncSB)"
-
-            // Test 3: read the key through cfprefsd (not direct file access)
-            if let sbValue = CFPreferencesCopyAppValue(
-                "SBShowNonDefaultSystemApps" as CFString,
-                "com.apple.springboard" as CFString) {
-                out += "\n[Test3] SB value via CFPrefs: \(sbValue)"
+                if writeOK {
+                    // Read back through cfprefsd (not direct file access)
+                    let synced = CFPreferencesAppSynchronize("com.sosli.writetest" as CFString)
+                    if let readBack = CFPreferencesCopyAppValue("marker" as CFString, "com.sosli.writetest" as CFString) {
+                        out += "\n[Read via CFPrefs] sync=\(synced) marker=\(readBack)"
+                        out += "\n[RESULT] System Preferences WRITE confirmed."
+                    } else {
+                        out += "\n[Read via CFPrefs] sync=\(synced) marker=nil"
+                        out += "\n[RESULT] File written but cfprefsd does not see it (cache stale or domain rejected)."
+                    }
+                    // Cleanup: remove marker + invalidate cache for it
+                    try? FileManager.default.removeItem(atPath: file)
+                    _ = CFPreferencesAppSynchronize("com.sosli.writetest" as CFString)
+                    out += "\n[Cleanup] marker deleted."
+                }
             } else {
-                out += "\n[Test3] SB value via CFPrefs: nil (key absent or cache stale)"
+                out += "\n[Write] Could not serialize marker plist."
             }
 
-            out += "\n=== END TEST ==="
-
+            out += "\n=== END VERIFY ==="
             DispatchQueue.main.async {
                 self.log.append(out)
                 print(out)
             }
         }
+    }
+
+    /// Phase 2: crash cfprefsd by feeding it a malicious plist — but the file
+    /// lives in OUR OWN container (our bundle-id domain), never on a system path.
+    /// The original file is backed up and restored inside the same C function,
+    /// with hard safety timers that delete the malicious file even if we hang.
+    func testPrefsCrash() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var out = "\n=== PREFS CRASH TEST ==="
+
+            // Snapshot cfprefsd PIDs before
+            let before = Self.readPrefsPIDs()
+            out += "\n[Before] cfprefsd pids: \(before)"
+
+            // Craft + trigger + restore, all in C so no Swift code runs
+            // between the malicious write and the restore.
+            if let result = prefs_crash_run() {
+                out += "\n[Trigger] \(String(cString: result))"
+            } else {
+                out += "\n[Trigger] (no status)"
+            }
+
+            // Give launchd a moment to restart cfprefsd
+            usleep(600_000)
+
+            let after = Self.readPrefsPIDs()
+            out += "\n[After]  cfprefsd pids: \(after)"
+
+            if before != after {
+                out += "\n[RESULT] CRASH CONFIRMED — pids changed, cache is cold."
+            } else {
+                out += "\n[RESULT] No crash — vectors did not take. Cache unchanged."
+            }
+
+            out += "\n=== END CRASH TEST ==="
+            DispatchQueue.main.async {
+                self.log.append(out)
+                print(out)
+            }
+        }
+    }
+
+    /// Reads the current cfprefsd PID snapshot from the C module.
+    private static func readPrefsPIDs() -> [Int32] {
+        let count = prefs_crash_pid_count()
+        guard count > 0, let ptr = prefs_crash_snapshot_pids() else { return [] }
+        return Array(UnsafeBufferPointer(start: ptr, count: Int(count)))
     }
 
 

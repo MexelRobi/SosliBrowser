@@ -103,9 +103,6 @@
     "Quick Roots" : {
 
     },
-    "REFRESH PREFS CACHE (CFPREFSD)" : {
-
-    },
     "Remove" : {
 
     },
@@ -157,13 +154,16 @@
     "TARGET VECTORS (MAPPED)" : {
 
     },
-    "TEST CFPREFS API" : {
+    "TEST PREFS CRASH" : {
 
     },
     "Vector Node" : {
 
     },
     "VECTOR SYSTEM CONFIG" : {
+
+    },
+    "VERIFY PREFS WRITE" : {
 
     },
     "Write" : {
