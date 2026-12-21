@@ -23,14 +23,14 @@ class SosliEngine: ObservableObject {
         didSet { UserDefaults.standard.set(bookmarks, forKey: "sosli_bookmarks") }
     }
     @Published var exportURL: URL?
-    
+
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
-    
-    /// Alle aktuell kompatiblen Module (die tatsächlich laufen dürfen/dürften).
+
+    /// All currently compatible modules (the ones allowed to run).
     var compatibleExploits: [ExploitPrimitive] { registry.filter { $0.isCompatible() } }
-    
-    /// Aggregierte Roots über ALLE kompatiblen Exploits (nicht nur das gewählte Modul).
+
+    /// Aggregated roots across ALL compatible exploits (not just the selected module).
     var activeRoots: [String] {
         let currentOS = UIDevice.current.systemVersion
         var roots: [String] = []
@@ -41,30 +41,32 @@ class SosliEngine: ObservableObject {
         }
         return roots
     }
-    
+
     init() {
         registry = ExploitRegistry.all()
         if selectedIndex >= registry.count { selectedIndex = 0 }
         checkCurrentCompatibility()
     }
-    
+
     func checkCurrentCompatibility() {
         self.compatible = current.isCompatible()
     }
-    
-    // MARK: - Pfad-Routing
-    
-    /// Welcher Exploit ist für diesen Pfad verantwortlich?
+
+    // MARK: - Path routing
+
+    /// Which exploit is responsible for this path?
     func exploit(for path: String) -> ExploitPrimitive? {
         let currentOS = UIDevice.current.systemVersion
         return compatibleExploits.first { exploit in
-            exploit.availableVectors(for: currentOS).contains { path.hasPrefix($0.path) }
+            exploit.availableVectors(for: currentOS).contains { vector in
+                path.hasPrefix(vector.path) || vector.path.hasPrefix(path)
+            }
         }
     }
-    
-    // MARK: - Ausführung
-    
-    /// Führt ALLE kompatiblen Exploits aus, damit jeder seinen Pfad-Scope offen hält.
+
+    // MARK: - Execution
+
+    /// Runs ALL compatible exploits so each keeps its path scope open.
     func execute() {
         guard activeHandles.isEmpty else { return }
         let targets = compatibleExploits
@@ -73,13 +75,13 @@ class SosliEngine: ObservableObject {
             return
         }
         isLoading = true
-        
+
         DispatchQueue.global(qos: .userInitiated).async {
             var tempLog = ""
             var mergedHandles: [String: Int64] = [:]
             var localContainers: [String] = []
             let currentOS = UIDevice.current.systemVersion
-            
+
             for exploit in targets {
                 tempLog.append("\n=== \(exploit.name.uppercased()) ===")
                 let handles = exploit.run(log: &tempLog)
@@ -93,7 +95,7 @@ class SosliEngine: ObservableObject {
                     }
                 }
             }
-            
+
             DispatchQueue.main.async {
                 self.log.append(tempLog)
                 self.activeHandles = mergedHandles
@@ -102,8 +104,8 @@ class SosliEngine: ObservableObject {
             }
         }
     }
-    
-    /// JIT-Handle über den für den Pfad zuständigen Exploit anfordern.
+
+    /// Request a JIT handle through the exploit responsible for the path.
     func requestJITToken(for filePath: String) -> Int64 {
         if let existing = activeHandles[filePath] { return existing }
         guard let exploit = exploit(for: filePath) else { return -1 }
@@ -113,15 +115,15 @@ class SosliEngine: ObservableObject {
         }
         return handle
     }
-    
+
     func fetchDirectory(at path: String, completion: @escaping ([SosliFileItem]) -> Void) {
         let responsible = exploit(for: path)
-        
+
         DispatchQueue.global(qos: .userInteractive).async {
             var results: [SosliFileItem] = []
             let fm = FileManager.default
-            
-            // Exploit-gestütztes Listing, wenn ein Modul diesen Pfad verantwortet
+
+            // Exploit-backed listing when a module is responsible for this path
             if let exploit = responsible {
                 let foundLines = exploit.listDirectory(at: path, maxInode: 350000)
                 for fullPath in foundLines {
@@ -129,7 +131,7 @@ class SosliEngine: ObservableObject {
                     guard !name.isEmpty else { continue }
                     var isDir: ObjCBool = false
                     fm.fileExists(atPath: fullPath, isDirectory: &isDir)
-                    
+
                     var size: Int64 = 0
                     if !isDir.boolValue {
                         _ = self.requestJITToken(for: fullPath)
@@ -144,15 +146,17 @@ class SosliEngine: ObservableObject {
                     results.append(SosliFileItem(name: name, path: fullPath, isDirectory: isDir.boolValue, size: size, permissions: isWritable ? "RW" : "R"))
                 }
             }
-            
-            // Fallback: normaler Verzeichniszugriff (eigener Container / bereits freigegebene Pfade)
-            if results.isEmpty, responsible == nil {
+
+            // Fallback: plain directory listing (own container / already-granted
+            // paths). Runs whenever the exploit listing came back empty — same
+            // behavior as the original engine.
+            if results.isEmpty {
                 if let files = try? fm.contentsOfDirectory(atPath: path) {
                     for name in files {
                         let fullPath = (path as NSString).appendingPathComponent(name)
                         var isDir: ObjCBool = false
                         fm.fileExists(atPath: fullPath, isDirectory: &isDir)
-                        
+
                         _ = self.requestJITToken(for: fullPath)
                         var size: Int64 = 0
                         let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
@@ -170,16 +174,16 @@ class SosliEngine: ObservableObject {
             DispatchQueue.main.async { completion(sorted) }
         }
     }
-    
-    // Globale rekursive iPhone-Tiefensuche über Inodes im Hintergrund-Thread
+
+    // Global recursive iPhone deep search over inodes on a background thread
     func deepSearchFiles(query: String, completion: @escaping ([SosliFileItem]) -> Void) {
         guard !query.isEmpty else { completion([]); return }
         DispatchQueue.global(qos: .userInteractive).async {
             var searchResults: [SosliFileItem] = []
             let fm = FileManager.default
             let lowered = query.lowercased()
-            
-            // Scanne parallel alle freigeschalteten Basispfade ab — jeder über seinen zuständigen Exploit
+
+            // Scan all unlocked base paths in parallel — each through its responsible exploit
             for root in self.discoveredContainers {
                 guard let exploit = self.exploit(for: root) else { continue }
                 for subPath in exploit.listDirectory(at: root, maxInode: 150000) {
@@ -195,7 +199,7 @@ class SosliEngine: ObservableObject {
             DispatchQueue.main.async { completion(searchResults) }
         }
     }
-    
+
     func triggerRespring() {
         print("[SosliEngine] Restarting RenderServer...")
         DispatchQueue.main.async {
@@ -203,7 +207,7 @@ class SosliEngine: ObservableObject {
         }
     }
 
-    
+
     func toggleBookmark(for path: String) {
         if bookmarks.contains(path) { bookmarks.removeAll(where: { $0 == path }) } else { bookmarks.append(path) }
     }
@@ -229,5 +233,5 @@ class SosliEngine: ObservableObject {
             DispatchQueue.main.async { self.exportURL = tempURL }
         }
     }
-    func purge() {} // Deaktiviert: Engine bleibt permanent offen!
+    func purge() {} // Disabled: the engine stays open permanently!
 }
