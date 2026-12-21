@@ -27,16 +27,24 @@ class SosliEngine: ObservableObject {
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
     
+    /// Alle aktuell kompatiblen Module (die tatsächlich laufen dürfen/dürften).
+    var compatibleExploits: [ExploitPrimitive] { registry.filter { $0.isCompatible() } }
+    
+    /// Aggregierte Roots über ALLE kompatiblen Exploits (nicht nur das gewählte Modul).
     var activeRoots: [String] {
         let currentOS = UIDevice.current.systemVersion
-        let baseTrees = current.vectors.filter { $0.isAvailable(for: currentOS) }.map { $0.path }
-        return baseTrees.filter { base in
-            discoveredContainers.contains { $0.hasPrefix(base) }
+        var roots: [String] = []
+        for exploit in compatibleExploits {
+            for vector in exploit.availableVectors(for: currentOS) where discoveredContainers.contains(where: { $0.hasPrefix(vector.path) }) {
+                if !roots.contains(vector.path) { roots.append(vector.path) }
+            }
         }
+        return roots
     }
     
     init() {
-        registry.append(BadQueryPrimitive())
+        registry = ExploitRegistry.all()
+        if selectedIndex >= registry.count { selectedIndex = 0 }
         checkCurrentCompatibility()
     }
     
@@ -44,39 +52,62 @@ class SosliEngine: ObservableObject {
         self.compatible = current.isCompatible()
     }
     
+    // MARK: - Pfad-Routing
+    
+    /// Welcher Exploit ist für diesen Pfad verantwortlich?
+    func exploit(for path: String) -> ExploitPrimitive? {
+        let currentOS = UIDevice.current.systemVersion
+        return compatibleExploits.first { exploit in
+            exploit.availableVectors(for: currentOS).contains { path.hasPrefix($0.path) }
+        }
+    }
+    
+    // MARK: - Ausführung
+    
+    /// Führt ALLE kompatiblen Exploits aus, damit jeder seinen Pfad-Scope offen hält.
     func execute() {
         guard activeHandles.isEmpty else { return }
+        let targets = compatibleExploits
+        guard !targets.isEmpty else {
+            log.append("\n[SosliEngine] No compatible primitive for iOS \(UIDevice.current.systemVersion).")
+            return
+        }
         isLoading = true
         
         DispatchQueue.global(qos: .userInitiated).async {
             var tempLog = ""
-            let handles = self.current.run(log: &tempLog)
+            var mergedHandles: [String: Int64] = [:]
             var localContainers: [String] = []
             let currentOS = UIDevice.current.systemVersion
             
-            for vectorPath in self.current.vectors {
-                guard vectorPath.isAvailable(for: currentOS) else { continue }
-                let rawList = vectorPath.path.withCString { cString -> UnsafeMutablePointer<Int8>? in
-                    return bad_query_list(UnsafeMutablePointer<Int8>(mutating: cString), 500000)
+            for exploit in targets {
+                tempLog.append("\n=== \(exploit.name.uppercased()) ===")
+                let handles = exploit.run(log: &tempLog)
+                for (path, handle) in handles where mergedHandles[path] == nil {
+                    mergedHandles[path] = handle
                 }
-                if let validList = rawList {
-                    let paths = String(cString: validList).components(separatedBy: "\n")
-                    localContainers.append(contentsOf: paths.filter { !$0.isEmpty })
+                for vector in exploit.availableVectors(for: currentOS) {
+                    let entries = exploit.listDirectory(at: vector.path, maxInode: 500000)
+                    for entry in entries where !localContainers.contains(entry) {
+                        localContainers.append(entry)
+                    }
                 }
             }
             
             DispatchQueue.main.async {
                 self.log.append(tempLog)
-                self.activeHandles = handles
+                self.activeHandles = mergedHandles
                 self.discoveredContainers = localContainers
                 self.isLoading = false
             }
         }
     }
     
+    /// JIT-Handle über den für den Pfad zuständigen Exploit anfordern.
     func requestJITToken(for filePath: String) -> Int64 {
         if let existing = activeHandles[filePath] { return existing }
-        let handle = current.runJIT(for: filePath)
+        guard let exploit = exploit(for: filePath) else { return -1 }
+        let handle = exploit.runJIT(for: filePath)
         if handle >= 0 {
             DispatchQueue.main.async { self.activeHandles[filePath] = handle }
         }
@@ -84,21 +115,16 @@ class SosliEngine: ObservableObject {
     }
     
     func fetchDirectory(at path: String, completion: @escaping ([SosliFileItem]) -> Void) {
-        let currentOS = UIDevice.current.systemVersion
-        let requiresExploit = current.vectors.filter { $0.isAvailable(for: currentOS) }.contains { vector in
-            path.hasPrefix(vector.path)
-        }
+        let responsible = exploit(for: path)
         
         DispatchQueue.global(qos: .userInteractive).async {
             var results: [SosliFileItem] = []
             let fm = FileManager.default
-            let rawList = path.withCString { cString -> UnsafeMutablePointer<Int8>? in
-                return bad_query_list(UnsafeMutablePointer<Int8>(mutating: cString), 350000)
-            }
             
-            if let validList = rawList {
-                let foundLines = String(cString: validList).components(separatedBy: "\n")
-                for fullPath in foundLines where !fullPath.isEmpty {
+            // Exploit-gestütztes Listing, wenn ein Modul diesen Pfad verantwortet
+            if let exploit = responsible {
+                let foundLines = exploit.listDirectory(at: path, maxInode: 350000)
+                for fullPath in foundLines {
                     let name = (fullPath as NSString).lastPathComponent
                     guard !name.isEmpty else { continue }
                     var isDir: ObjCBool = false
@@ -106,7 +132,7 @@ class SosliEngine: ObservableObject {
                     
                     var size: Int64 = 0
                     if !isDir.boolValue {
-                        let _ = self.requestJITToken(for: fullPath)
+                        _ = self.requestJITToken(for: fullPath)
                         let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
                         if fd >= 0 {
                             let seekSize = lseek(fd, 0, SEEK_END)
@@ -119,14 +145,15 @@ class SosliEngine: ObservableObject {
                 }
             }
             
-            if results.isEmpty && !requiresExploit {
+            // Fallback: normaler Verzeichniszugriff (eigener Container / bereits freigegebene Pfade)
+            if results.isEmpty, responsible == nil {
                 if let files = try? fm.contentsOfDirectory(atPath: path) {
                     for name in files {
                         let fullPath = (path as NSString).appendingPathComponent(name)
                         var isDir: ObjCBool = false
                         fm.fileExists(atPath: fullPath, isDirectory: &isDir)
                         
-                        let _ = self.requestJITToken(for: fullPath)
+                        _ = self.requestJITToken(for: fullPath)
                         var size: Int64 = 0
                         let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
                         if fd >= 0 {
@@ -150,22 +177,18 @@ class SosliEngine: ObservableObject {
         DispatchQueue.global(qos: .userInteractive).async {
             var searchResults: [SosliFileItem] = []
             let fm = FileManager.default
+            let lowered = query.lowercased()
             
-            // Scanne parallel alle freigeschalteten Basispfade ab
+            // Scanne parallel alle freigeschalteten Basispfade ab — jeder über seinen zuständigen Exploit
             for root in self.discoveredContainers {
-                let rawList = root.withCString { cString -> UnsafeMutablePointer<Int8>? in
-                    return bad_query_list(UnsafeMutablePointer<Int8>(mutating: cString), 150000)
-                }
-                if let validList = rawList {
-                    let lines = String(cString: validList).components(separatedBy: "\n")
-                    for subPath in lines where !subPath.isEmpty {
-                        let name = (subPath as NSString).lastPathComponent
-                        if name.lowercased().contains(query.lowercased()) {
-                            var isDir: ObjCBool = false
-                            fm.fileExists(atPath: subPath, isDirectory: &isDir)
-                            let isWritable = fm.isWritableFile(atPath: subPath)
-                            searchResults.append(SosliFileItem(name: name, path: subPath, isDirectory: isDir.boolValue, size: 0, permissions: isWritable ? "RW" : "R"))
-                        }
+                guard let exploit = self.exploit(for: root) else { continue }
+                for subPath in exploit.listDirectory(at: root, maxInode: 150000) {
+                    let name = (subPath as NSString).lastPathComponent
+                    if name.lowercased().contains(lowered) {
+                        var isDir: ObjCBool = false
+                        fm.fileExists(atPath: subPath, isDirectory: &isDir)
+                        let isWritable = fm.isWritableFile(atPath: subPath)
+                        searchResults.append(SosliFileItem(name: name, path: subPath, isDirectory: isDir.boolValue, size: 0, permissions: isWritable ? "RW" : "R"))
                     }
                 }
             }
@@ -175,9 +198,9 @@ class SosliEngine: ObservableObject {
     
     func triggerRespring() {
         print("[SosliEngine] Restarting RenderServer...")
-        // Hier kannst du deinen eigenen C-Code einbinden, falls du eine Methode
-        // in deiner bad_query.c deklariert hast, die über lsd oder containermanagerd
-        // ein LaunchDaemon-Signal absetzt.
+        DispatchQueue.main.async {
+            NSObject.forceRespring(150)
+        }
     }
 
     
