@@ -21,8 +21,8 @@ if [ -z "$SIG_INPUT" ]; then
     read "?Signal (name or number, e.g. SIGTERM or 15): " SIG_INPUT
 fi
 
-# Map signal name to number
-case "${SIG_INPUT^^}" in
+# Map signal name to number (zsh uppercase: ${(U)...})
+case "${(U)SIG_INPUT}" in
     SIGHUP|1)   SIG_NUM=1;  SIG_NAME="SIGHUP" ;;
     SIGINT|2)   SIG_NUM=2;  SIG_NAME="SIGINT" ;;
     SIGQUIT|3)  SIG_NUM=3;  SIG_NAME="SIGQUIT" ;;
@@ -95,14 +95,14 @@ for PID in ${(f)PIDS}; do
         pymobiledevice3 developer dvt kill "$PID" 2>&1 | grep -v WARNING || true
         echo "    -> sent via dvt kill"
     else
-        # Other signals: try pymobiledevice3 DVT signal API
-        # Fallback: note that only SIGKILL is natively supported
-        echo "    -> NOTE: pymobiledevice3 dvt only supports SIGKILL (9)"
-        echo "    -> Attempting via DVT signal API..."
-        pymobiledevice3 developer dvt signal "$PID" "$SIG_NUM" 2>&1 | grep -v WARNING || {
-            echo "    -> DVT signal API not available for this signal"
-            echo "    -> Only SIGKILL (9) is supported via pymobiledevice3"
-        }
+        # Other signals via DVT signal API.
+        # Check pymobiledevice3's own exit code (NOT grep's).
+        if pymobiledevice3 developer dvt signal "$PID" "$SIG_NUM" >/dev/null 2>&1; then
+            echo "    -> sent via dvt signal ($SIG_NUM)"
+        else
+            echo "    -> FAILED: dvt signal rejected signal $SIG_NUM"
+            echo "    -> (SIGKILL 9 works via 'dvt kill' as fallback)"
+        fi
     fi
     sleep 0.5
 done
