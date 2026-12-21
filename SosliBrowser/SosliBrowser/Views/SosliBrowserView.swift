@@ -3,11 +3,20 @@ import Darwin
 
 struct SosliRootBrowserView: View {
     @ObservedObject var engine: SosliEngine
-    
+
+    private let quickRoots = [
+        "/",
+        "/var",
+        "/var/mobile/Containers/Data/Application",
+        "/private/var/mobile/Library",
+        "/private/var/mobile/Media",
+        "/private/var/mobile/Containers"
+    ]
+
     var body: some View {
         List {
             Section(header: Text("App Utilities").font(.system(size: 10, design: .monospaced)).foregroundColor(.gray)) {
-                // Shortcut direkt in den eigenen Datencontainer
+                // Shortcut directly into our own data container
                 NavigationLink(destination: SosliSubBrowserView(engine: engine, currentPath: NSHomeDirectory())) {
                     HStack(spacing: 16) {
                         Image(systemName: "arrow.up.forward.app").font(.system(size: 14, weight: .ultraLight)).foregroundColor(.white)
@@ -15,8 +24,22 @@ struct SosliRootBrowserView: View {
                     }
                 }
             }.listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
-            
-            if !engine.bookmarks.isEmpty {
+
+            if engine.bookmarks.isEmpty {
+                Section(header: Text("Bookmarks").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.gray)) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "bookmark")
+                            .font(.system(size: 22, weight: .ultraLight))
+                            .foregroundColor(.gray.opacity(0.5))
+                        Text("No bookmarks yet — tap the bookmark icon in any folder to pin it here.")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.gray)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                }.listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+            } else {
                 Section(header: Text("Bookmarks").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.gray)) {
                     ForEach(engine.bookmarks, id: \.self) { bPath in
                         NavigationLink(destination: SosliSubBrowserView(engine: engine, currentPath: bPath)) {
@@ -26,11 +49,33 @@ struct SosliRootBrowserView: View {
                                 Spacer()
                                 Text(bPath).font(.system(size: 9, design: .monospaced)).foregroundColor(.gray).lineLimit(1).truncationMode(.head)
                             }
-                        }.listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                engine.toggleBookmark(for: bPath)
+                            } label: { Label("Remove", systemImage: "trash") }
+                        }
+                        .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
                     }
                 }
             }
-            
+
+            Section(header: Text("Quick Roots").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.gray)) {
+                ForEach(quickRoots, id: \.self) { rootPath in
+                    NavigationLink(destination: SosliSubBrowserView(engine: engine, currentPath: rootPath)) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.badge.gearshape").font(.system(size: 13, weight: .ultraLight)).foregroundColor(.white)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text((rootPath as NSString).lastPathComponent.isEmpty ? rootPath : (rootPath as NSString).lastPathComponent)
+                                    .font(.system(size: 13, weight: .light, design: .serif)).foregroundColor(.white)
+                                Text(rootPath).font(.system(size: 9, design: .monospaced)).foregroundColor(.gray).lineLimit(1).truncationMode(.head)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }.listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+                }
+            }
+
             Section(header: Text("File System Roots").font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.gray)) {
                 ForEach(engine.activeRoots, id: \.self) { rootPath in
                     NavigationLink(destination: SosliBranchBrowserView(engine: engine, currentPath: rootPath)) {
@@ -54,13 +99,13 @@ struct SosliBranchBrowserView: View {
     @State private var searchText = ""
     @State private var isSearchingGlobal = false
     @State private var globalResults: [SosliFileItem] = []
-    
+
     private var filteredContainers: [String] {
         let base = engine.discoveredContainers.filter { $0.hasPrefix(currentPath) }
         if searchText.isEmpty || isSearchingGlobal { return base }
         return base.filter { $0.lowercased().contains(searchText.lowercased()) }
     }
-    
+
     var body: some View {
         List {
             if isSearchingGlobal {
@@ -116,12 +161,12 @@ struct SosliSubBrowserView: View {
     @State private var showRename = false
     @State private var selectedItem: SosliFileItem?
     @State private var internalLoading = false
-    
+
     private var filteredItems: [SosliFileItem] {
         if searchText.isEmpty { return items }
         return items.filter { $0.name.lowercased().contains(searchText.lowercased()) }
     }
-    
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -182,7 +227,7 @@ struct SosliBrowserRow: View {
     @ObservedObject var engine: SosliEngine
     var onRenameTriggered: () -> Void
     var onDeleted: () -> Void
-    
+
     var body: some View {
         Group {
             if item.isDirectory {
@@ -228,7 +273,7 @@ struct SosliTextEditorView: View {
     @State private var fileContent: String = ""
     @State private var isBinaryPlist = false
     @Environment(\.dismiss) var dismiss
-    
+
     var body: some View {
         VStack(spacing: 0) {
             TextEditor(text: $fileContent)
@@ -260,7 +305,7 @@ struct SosliTextEditorView: View {
         .onAppear {
             let actualEngine = engine
             _ = actualEngine.requestJITToken(for: filePath)
-            
+
             let fd = open(filePath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
             if fd >= 0 {
                 let size = lseek(fd, 0, SEEK_END)
@@ -296,7 +341,7 @@ struct SosliTextEditorView: View {
 struct MoreSettingsView: View {
     @Environment(\.dismiss) var dismiss
     @ObservedObject var engine: SosliEngine
-    
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -305,7 +350,7 @@ struct MoreSettingsView: View {
                 Spacer()
                 Circle().fill(Color.white.opacity(0.01)).frame(width: 300, height: 300).blur(radius: 60).offset(x: -80, y: 100)
             }.ignoresSafeArea()
-            
+
             VStack(spacing: 0) {
                 HStack {
                     Text("VECTOR SYSTEM CONFIG").font(.system(size: 13, weight: .light, design: .monospaced)).tracking(4).foregroundColor(.white)
@@ -315,7 +360,7 @@ struct MoreSettingsView: View {
                             .padding(.horizontal, 12).padding(.vertical, 6).background(Color.white.opacity(0.05))
                     }
                 }.padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 20)
-                
+
                 ScrollView {
                     VStack(spacing: 28) {
                         VStack(alignment: .leading, spacing: 10) {
@@ -338,7 +383,7 @@ struct MoreSettingsView: View {
                                 }
                             }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
                         }
-                        
+
                         VStack(alignment: .leading, spacing: 10) {
                             Text("TARGET VECTORS (MAPPED)").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
                             VStack(spacing: 12) {
@@ -355,10 +400,10 @@ struct MoreSettingsView: View {
                                 }
                             }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
                         }
-                        
+
                         VStack(alignment: .leading, spacing: 10) {
                             Text("SYSTEM INTERACTION").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
-                            
+
                             Button(action: {
                                 UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                                 engine.triggerRespring()
@@ -371,7 +416,7 @@ struct MoreSettingsView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.orange.opacity(0.3), lineWidth: 0.5))
                             }
                         }
-                        
+
                         VStack(alignment: .leading, spacing: 10) {
                             Text("LOGSTREAM").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
                             ScrollView { Text(engine.log).font(.system(size: 10, design: .monospaced)).foregroundColor(.white.opacity(0.6)).frame(maxWidth: .infinity, alignment: .leading) }

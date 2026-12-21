@@ -76,6 +76,15 @@
     "New Symlink" : {
 
     },
+    "No bookmarks yet" : {
+
+    },
+    "No bookmarks yet — tap the bookmark icon in any folder to pin it here." : {
+
+    },
+    "Open any folder and tap the bookmark icon in the toolbar to pin it here." : {
+
+    },
     "Open App Sandbox Container" : {
 
     },
@@ -86,6 +95,12 @@
 
     },
     "PRIMITIVES" : {
+
+    },
+    "Quick Roots" : {
+
+    },
+    "Remove" : {
 
     },
     "Rename" : {
