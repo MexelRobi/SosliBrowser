@@ -297,14 +297,25 @@ struct SosliTextEditorView: View {
                     ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }.foregroundColor(.white)
                 }
                 Button("SAVE") {
+                    var writeOK = false
                     if isBinaryPlist, let xmlData = fileContent.data(using: .utf8) {
                         if let plistObj = try? PropertyListSerialization.propertyList(from: xmlData, options: [], format: nil),
                            let binaryData = try? PropertyListSerialization.data(fromPropertyList: plistObj, format: .binary, options: 0) {
-                            try? binaryData.write(to: URL(fileURLWithPath: filePath), options: .atomic)
+                            writeOK = (try? binaryData.write(to: URL(fileURLWithPath: filePath), options: .atomic)) != nil
                         }
                     } else {
-                        try? fileContent.write(to: URL(fileURLWithPath: filePath), atomically: true, encoding: .utf8)
+                        writeOK = (try? fileContent.write(to: URL(fileURLWithPath: filePath), atomically: true, encoding: .utf8)) != nil
                     }
+
+                    // After a direct write into a Preferences plist, force cfprefsd
+                    // to reload that domain from disk (proven to work: sync=true).
+                    if writeOK, filePath.contains("/Library/Preferences/") {
+                        let domain = (filePath as NSString).lastPathComponent
+                            .replacingOccurrences(of: ".plist", with: "")
+                        let synced = CFPreferencesAppSynchronize(domain as CFString)
+                        engine.log.append("\n[Editor] Direct write to \(domain).plist — cfprefsd sync: \(synced)")
+                    }
+
                     dismiss()
                 }
                 .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(.green)
@@ -434,6 +445,18 @@ struct MoreSettingsView: View {
                                         .frame(maxWidth: .infinity).padding(.vertical, 16)
                                         .background(Color.cyan.opacity(0.05))
                                         .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.cyan.opacity(0.3), lineWidth: 0.5))
+                                }
+
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                                    engine.testCFPrefsInteraction()
+                                }) {
+                                    Text("TEST CFPREFS API")
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
+                                        .foregroundColor(.purple)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                        .background(Color.purple.opacity(0.05))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.purple.opacity(0.3), lineWidth: 0.5))
                                 }
                             }
                         }

@@ -222,6 +222,45 @@ class SosliEngine: ObservableObject {
         }
     }
 
+    /// Three-way CFPreferences API test:
+    /// 1. Own separate suite (sanity check, does not touch UserDefaults.standard)
+    /// 2. Synchronize the springboard domain (can we force cfprefsd to reload?)
+    /// 3. Read the springboard key through cfprefsd (is our direct edit visible?)
+    func testCFPrefsInteraction() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var out = "\n=== CFPREFS API TEST ==="
+
+            // Test 1: own suite — write, sync, read back
+            let suite = UserDefaults(suiteName: "com.sosli.cfprefstest")
+            let stamp = "manipulated_\(Date().timeIntervalSince1970)"
+            suite?.set(stamp, forKey: "test_key")
+            let syncOwn = suite?.synchronize() ?? false
+            let readBack = suite?.string(forKey: "test_key") ?? "nil"
+            out += "\n[Test1] Own suite: sync=\(syncOwn) read=\(readBack)"
+
+            // Test 2: synchronize springboard domain — true means cfprefsd
+            // reloaded the domain from disk (our direct edit becomes visible)
+            let syncSB = CFPreferencesAppSynchronize("com.apple.mobiletimer" as CFString)
+            out += "\n[Test2] Springboard sync: \(syncSB)"
+
+            // Test 3: read the key through cfprefsd (not direct file access)
+            if let sbValue = CFPreferencesCopyAppValue(
+                "SBShowNonDefaultSystemApps" as CFString,
+                "com.apple.springboard" as CFString) {
+                out += "\n[Test3] SB value via CFPrefs: \(sbValue)"
+            } else {
+                out += "\n[Test3] SB value via CFPrefs: nil (key absent or cache stale)"
+            }
+
+            out += "\n=== END TEST ==="
+
+            DispatchQueue.main.async {
+                self.log.append(out)
+                print(out)
+            }
+        }
+    }
+
 
     func toggleBookmark(for path: String) {
         if bookmarks.contains(path) { bookmarks.removeAll(where: { $0 == path }) } else { bookmarks.append(path) }
