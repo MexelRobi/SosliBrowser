@@ -434,30 +434,6 @@ struct MoreSettingsView: View {
                                         .background(Color.orange.opacity(0.05))
                                         .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.orange.opacity(0.3), lineWidth: 0.5))
                                 }
-
-                                Button(action: {
-                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                                    engine.verifyPrefsWrite()
-                                }) {
-                                    Text("VERIFY PREFS WRITE")
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
-                                        .foregroundColor(.green)
-                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
-                                        .background(Color.green.opacity(0.05))
-                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.green.opacity(0.3), lineWidth: 0.5))
-                                }
-
-                                Button(action: {
-                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                    engine.testPrefsCrash()
-                                }) {
-                                    Text("TEST PREFS CRASH")
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
-                                        .foregroundColor(.red)
-                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
-                                        .background(Color.red.opacity(0.06))
-                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.red.opacity(0.4), lineWidth: 0.5))
-                                }
                             }
                         }
 
