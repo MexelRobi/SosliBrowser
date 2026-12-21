@@ -1,0 +1,147 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "" : {
+
+    },
+    "%lld b" : {
+
+    },
+    "App Utilities" : {
+
+    },
+    "Bookmarks" : {
+
+    },
+    "BREAK SANDBOX" : {
+
+    },
+    "BROWSER" : {
+
+    },
+    "Cancel" : {
+
+    },
+    "CLOSE" : {
+
+    },
+    "Create" : {
+
+    },
+    "Create Symlink" : {
+
+    },
+    "Delete" : {
+
+    },
+    "Directory Name" : {
+
+    },
+    "Export / Share" : {
+
+    },
+    "File Name" : {
+
+    },
+    "File System Roots" : {
+
+    },
+    "Global iPhone Search Results" : {
+
+    },
+    "LAUNCH BROWSER" : {
+
+    },
+    "Link" : {
+
+    },
+    "Link Name" : {
+
+    },
+    "LOGSTREAM" : {
+
+    },
+    "Migrate" : {
+
+    },
+    "New Directory" : {
+
+    },
+    "New File" : {
+
+    },
+    "New Name" : {
+
+    },
+    "New Symlink" : {
+
+    },
+    "Open App Sandbox Container" : {
+
+    },
+    "Primitive" : {
+
+    },
+    "PRIMITIVE VECTOR" : {
+
+    },
+    "PRIMITIVES" : {
+
+    },
+    "Rename" : {
+
+    },
+    "Rename Node" : {
+
+    },
+    "Requires iOS %@+" : {
+
+    },
+    "RESTART SPRINGBOARD (RESPRING)" : {
+
+    },
+    "Root Map" : {
+
+    },
+    "SAVE" : {
+
+    },
+    "Search everywhere..." : {
+
+    },
+    "Search folder..." : {
+
+    },
+    "size locked" : {
+
+    },
+    "SOSLI" : {
+
+    },
+    "STATUS · RESTRICTED" : {
+
+    },
+    "STATUS · UNBOUNDED" : {
+
+    },
+    "SYSTEM INTERACTION" : {
+
+    },
+    "Target Path" : {
+
+    },
+    "TARGET VECTORS (MAPPED)" : {
+
+    },
+    "Vector Node" : {
+
+    },
+    "VECTOR SYSTEM CONFIG" : {
+
+    },
+    "Write" : {
+
+    }
+  },
+  "version" : "1.3"
+}
