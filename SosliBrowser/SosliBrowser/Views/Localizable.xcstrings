@@ -49,6 +49,9 @@
     "Global iPhone Search Results" : {
 
     },
+    "Hide Hidden Files" : {
+
+    },
     "LAUNCH BROWSER" : {
 
     },
@@ -100,6 +103,9 @@
     "Quick Roots" : {
 
     },
+    "REFRESH PREFS CACHE (CFPREFSD)" : {
+
+    },
     "Remove" : {
 
     },
@@ -125,6 +131,9 @@
 
     },
     "Search folder..." : {
+
+    },
+    "Show Hidden Files" : {
 
     },
     "size locked" : {

@@ -4,4 +4,5 @@
 
 #import "bad_query.h"
 #import "respring.h"
+#import "prefs_cache.h"
 #import "Exploits/hotd0g/Hotd0gShim.h"

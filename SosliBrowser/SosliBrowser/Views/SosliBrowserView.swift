@@ -163,8 +163,12 @@ struct SosliSubBrowserView: View {
     @State private var internalLoading = false
 
     private var filteredItems: [SosliFileItem] {
-        if searchText.isEmpty { return items }
-        return items.filter { $0.name.lowercased().contains(searchText.lowercased()) }
+        var list = items
+        if !engine.showHiddenFiles {
+            list = list.filter { !$0.name.hasPrefix(".") }
+        }
+        if searchText.isEmpty { return list }
+        return list.filter { $0.name.lowercased().contains(searchText.lowercased()) }
     }
 
     var body: some View {
@@ -188,6 +192,10 @@ struct SosliSubBrowserView: View {
                     Image(systemName: engine.bookmarks.contains(currentPath) ? "bookmark.fill" : "bookmark").foregroundColor(.white)
                 }
                 Menu {
+                    Toggle(isOn: $engine.showHiddenFiles) {
+                        Label(engine.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files", systemImage: "eye")
+                    }
+                    Divider()
                     Button(action: { showCreateDir = true }) { Label("New Directory", systemImage: "folder.badge.plus") }
                     Button(action: { showCreateFile = true }) { Label("New File", systemImage: "doc.badge.plus") }
                     Button(action: { showSymlink = true }) { Label("New Symlink", systemImage: "link.badge.plus") }
@@ -403,17 +411,30 @@ struct MoreSettingsView: View {
 
                         VStack(alignment: .leading, spacing: 10) {
                             Text("SYSTEM INTERACTION").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
+                            VStack(spacing: 12) {
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                                    engine.triggerRespring()
+                                }) {
+                                    Text("RESTART SPRINGBOARD (RESPRING)")
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
+                                        .foregroundColor(.orange)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                        .background(Color.orange.opacity(0.05))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.orange.opacity(0.3), lineWidth: 0.5))
+                                }
 
-                            Button(action: {
-                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                engine.triggerRespring()
-                            }) {
-                                Text("RESTART SPRINGBOARD (RESPRING)")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
-                                    .foregroundColor(.orange)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 16)
-                                    .background(Color.orange.opacity(0.05))
-                                    .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.orange.opacity(0.3), lineWidth: 0.5))
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                                    engine.refreshPrefsCache()
+                                }) {
+                                    Text("REFRESH PREFS CACHE (CFPREFSD)")
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
+                                        .foregroundColor(.cyan)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                        .background(Color.cyan.opacity(0.05))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.cyan.opacity(0.3), lineWidth: 0.5))
+                                }
                             }
                         }
 

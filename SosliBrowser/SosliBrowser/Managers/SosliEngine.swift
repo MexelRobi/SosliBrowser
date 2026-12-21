@@ -23,6 +23,9 @@ class SosliEngine: ObservableObject {
         didSet { UserDefaults.standard.set(bookmarks, forKey: "sosli_bookmarks") }
     }
     @Published var exportURL: URL?
+    @Published var showHiddenFiles: Bool = (UserDefaults.standard.bool(forKey: "sosli_show_hidden")) {
+        didSet { UserDefaults.standard.set(showHiddenFiles, forKey: "sosli_show_hidden") }
+    }
 
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
@@ -204,6 +207,18 @@ class SosliEngine: ObservableObject {
         print("[SosliEngine] Restarting RenderServer...")
         DispatchQueue.main.async {
             NSObject.forceRespring(150)
+        }
+    }
+
+    /// Kills cfprefsd so launchd restarts it with an empty cache.
+    /// Manual trigger — call after writing a system plist directly.
+    func refreshPrefsCache() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let killed = refresh_cfprefsd()
+            DispatchQueue.main.async {
+                self.log.append("\n[SosliEngine] cfprefsd cache refreshed (killed \(killed) instance(s)).")
+                print("[SosliEngine] cfprefsd cache refreshed (killed \(killed))")
+            }
         }
     }
 
