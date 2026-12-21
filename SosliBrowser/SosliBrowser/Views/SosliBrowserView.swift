@@ -241,6 +241,7 @@ struct SosliBrowserRow: View {
     @ObservedObject var engine: SosliEngine
     var onRenameTriggered: () -> Void
     var onDeleted: () -> Void
+    @State private var showInfo = false
 
     var body: some View {
         Group {
@@ -274,6 +275,7 @@ struct SosliBrowserRow: View {
             }
         }
         .contextMenu {
+            Button(action: { showInfo = true }) { HStack { Text("Info"); Image(systemName: "info.circle") } }
             Button(action: { onRenameTriggered() }) { HStack { Text("Rename"); Image(systemName: "pencil") } }
             Button(action: { engine.copyToClipboard(item) }) { HStack { Text("Copy"); Image(systemName: "doc.on.doc") } }
             if !item.isDirectory {
@@ -285,6 +287,9 @@ struct SosliBrowserRow: View {
                 }
             }
             Button(role: .destructive, action: { if engine.removeItem(at: item.path) { onDeleted() } }) { HStack { Text("Delete"); Image(systemName: "trash") } }
+        }
+        .sheet(isPresented: $showInfo) {
+            SosliFileInfoView(item: item)
         }
     }
 

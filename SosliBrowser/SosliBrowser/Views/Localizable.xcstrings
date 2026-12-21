@@ -4,6 +4,9 @@
     "" : {
 
     },
+    "%@ Info" : {
+
+    },
     "%lld b" : {
 
     },
@@ -26,6 +29,9 @@
 
     },
     "Copy" : {
+
+    },
+    "Copy %@" : {
 
     },
     "Create" : {
@@ -58,6 +64,9 @@
     "Hide Hidden Files" : {
 
     },
+    "Info" : {
+
+    },
     "LAUNCH BROWSER" : {
 
     },
@@ -83,6 +92,9 @@
 
     },
     "New Symlink" : {
+
+    },
+    "NO" : {
 
     },
     "No bookmarks yet" : {
@@ -173,6 +185,9 @@
 
     },
     "Write" : {
+
+    },
+    "YES" : {
 
     }
   },
