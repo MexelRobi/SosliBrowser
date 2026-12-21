@@ -196,6 +196,12 @@ struct SosliSubBrowserView: View {
                         Label(engine.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files", systemImage: "eye")
                     }
                     Divider()
+                    if engine.clipboardPath != nil {
+                        Button(action: { if engine.paste(into: currentPath) { reload() } }) {
+                            Label("Paste", systemImage: "doc.on.clipboard")
+                        }
+                        Divider()
+                    }
                     Button(action: { showCreateDir = true }) { Label("New Directory", systemImage: "folder.badge.plus") }
                     Button(action: { showCreateFile = true }) { Label("New File", systemImage: "doc.badge.plus") }
                     Button(action: { showSymlink = true }) { Label("New Symlink", systemImage: "link.badge.plus") }
@@ -269,9 +275,31 @@ struct SosliBrowserRow: View {
         }
         .contextMenu {
             Button(action: { onRenameTriggered() }) { HStack { Text("Rename"); Image(systemName: "pencil") } }
-            Button(action: { engine.prepareExport(for: item) }) { HStack { Text("Export / Share"); Image(systemName: "square.and.arrow.up") } }
+            Button(action: { engine.copyToClipboard(item) }) { HStack { Text("Copy"); Image(systemName: "doc.on.doc") } }
+            if !item.isDirectory {
+                ShareLink(item: Self.shareURL(for: item)) {
+                    HStack { Text("Export / Share"); Image(systemName: "square.and.arrow.up") }
+                }
+                Button(action: { _ = engine.downloadToDocuments(for: item) }) {
+                    HStack { Text("Download to Documents"); Image(systemName: "arrow.down.circle") }
+                }
+            }
             Button(role: .destructive, action: { if engine.removeItem(at: item.path) { onDeleted() } }) { HStack { Text("Delete"); Image(systemName: "trash") } }
         }
+    }
+
+    /// Copies the file into tmp so it can be shared (originals may be
+    /// unreadable to share-sheet receivers or live on protected paths).
+    private static func shareURL(for item: SosliFileItem) -> URL {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(item.name)
+        try? FileManager.default.removeItem(at: tmp)
+        if let data = FileManager.default.contents(atPath: item.path) {
+            try? data.write(to: tmp, options: .atomic)
+            return tmp
+        }
+        // Fallback: share the path itself (works for readable files)
+        return URL(fileURLWithPath: item.path)
     }
 }
 
@@ -286,7 +314,9 @@ struct SosliTextEditorView: View {
         VStack(spacing: 0) {
             TextEditor(text: $fileContent)
                 .font(.system(size: 11, weight: .light, design: .monospaced)).foregroundColor(.white)
+                .tint(.white)
                 .scrollContentBackground(.hidden).background(Color(red: 0.03, green: 0.03, blue: 0.05)).padding(10)
+
         }
         .background(Color.black)
         .navigationTitle((filePath as NSString).lastPathComponent)
@@ -295,6 +325,12 @@ struct SosliTextEditorView: View {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if let url = engine.exportURL {
                     ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }.foregroundColor(.white)
+                }
+                Button(action: {
+                    let item = SosliFileItem(name: (filePath as NSString).lastPathComponent, path: filePath, isDirectory: false, size: 0, permissions: "R")
+                    _ = engine.downloadToDocuments(for: item)
+                }) {
+                    Image(systemName: "arrow.down.circle").foregroundColor(.white)
                 }
                 Button("SAVE") {
                     var writeOK = false
@@ -423,6 +459,18 @@ struct MoreSettingsView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("SYSTEM INTERACTION").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
                             VStack(spacing: 12) {
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                                    engine.notifySpringBoardSettings()
+                                }) {
+                                    Text("NOTIFY ALL (RELOAD SETTINGS)")
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced)).tracking(2)
+                                        .foregroundColor(.cyan)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 16)
+                                        .background(Color.cyan.opacity(0.05))
+                                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.cyan.opacity(0.3), lineWidth: 0.5))
+                                }
+
                                 Button(action: {
                                     UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                                     engine.triggerRespring()

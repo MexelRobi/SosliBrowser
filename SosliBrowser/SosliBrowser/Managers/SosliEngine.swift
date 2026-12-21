@@ -1,6 +1,7 @@
 import SwiftUI
 import Darwin
 import Combine
+import os
 
 struct SosliFileItem: Identifiable, Hashable {
     let id = UUID()
@@ -15,7 +16,7 @@ class SosliEngine: ObservableObject {
     @Published var registry: [ExploitPrimitive] = []
     @Published var selectedIndex: Int = 0 { didSet { checkCurrentCompatibility() } }
     @Published var activeHandles: [String: Int64] = [:]
-    @Published var log: String = "SosliEngine online."
+    @Published var log: String = "SosliEngine ready."
     @Published var compatible: Bool = false
     @Published var discoveredContainers: [String] = []
     @Published var isLoading: Bool = false
@@ -235,5 +236,121 @@ class SosliEngine: ObservableObject {
             DispatchQueue.main.async { self.exportURL = tempURL }
         }
     }
+
+    /// Copies any file into the app sandbox's Documents directory.
+    /// Works for every file type; handles name collisions automatically.
+    func downloadToDocuments(for item: SosliFileItem) -> Bool {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var dest = docs.appendingPathComponent(item.name)
+
+        // Collision: append " 1", " 2", ... before the extension
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let base = (item.name as NSString).deletingPathExtension
+            let ext  = (item.name as NSString).pathExtension
+            var i = 1
+            repeat {
+                let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
+                dest = docs.appendingPathComponent(base + suffix)
+                i += 1
+            } while FileManager.default.fileExists(atPath: dest.path)
+        }
+
+        do {
+            try FileManager.default.copyItem(atPath: item.path, toPath: dest.path)
+            let msg = "\n[Download] \(item.name) -> Documents/(\(dest.lastPathComponent))"
+            DispatchQueue.main.async { self.log.append(msg) }
+            return true
+        } catch {
+            let msg = "\n[Download] FAILED \(item.name): \(error.localizedDescription)"
+            DispatchQueue.main.async { self.log.append(msg) }
+            return false
+        }
+    }
+
+    // MARK: - Copy / Paste
+
+    /// Path staged by "Copy". nil = clipboard empty.
+    @Published var clipboardPath: String?
+
+    func copyToClipboard(_ item: SosliFileItem) {
+        clipboardPath = item.path
+        let msg = "\n[Clipboard] copied \(item.name)"
+        DispatchQueue.main.async { self.log.append(msg) }
+    }
+
+    /// Pastes the clipboard into `destinationDir`. Works for files and
+    /// directories (recursive). Resolves name collisions automatically.
+    func paste(into destinationDir: String) -> Bool {
+        guard let src = clipboardPath else { return false }
+        let name = (src as NSString).lastPathComponent
+        var dest = destinationDir + "/" + name
+
+        if FileManager.default.fileExists(atPath: dest) {
+            let base = (name as NSString).deletingPathExtension
+            let ext  = (name as NSString).pathExtension
+            var i = 1
+            repeat {
+                let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
+                dest = destinationDir + "/" + base + suffix
+                i += 1
+            } while FileManager.default.fileExists(atPath: dest)
+        }
+
+        do {
+            try FileManager.default.copyItem(atPath: src, toPath: dest)
+            let msg = "\n[Paste] \(name) -> \(dest)"
+            DispatchQueue.main.async { self.log.append(msg) }
+            return true
+        } catch {
+            let msg = "\n[Paste] FAILED \(name): \(error.localizedDescription)"
+            DispatchQueue.main.async { self.log.append(msg) }
+            return false
+        }
+    }
+
+    // MARK: - Darwin notifications (cfprefsd / SpringBoard reload)
+
+    /// Posts a batch of Darwin notifications that could make SpringBoard
+    /// (or related daemons) re-read their settings after a direct plist write.
+    /// Every post is also written to the unified system log (subsystem
+    /// com.mexelrobi.SosliBrowser) so it shows up in Console.app.
+    func notifySpringBoardSettings() {
+        let names = [
+            "com.apple.springboard.settingsChanged",
+            "com.apple.springboard.cacheInvalidated",
+            "com.apple.springboard.loaded",
+            "com.apple.Preferences.changed",
+            "com.apple.preferences.changed",
+            "com.apple.language.changed",
+            "com.apple.locale.changed",
+            "com.apple.system.prefschanged",
+            "com.apple.mobile.install.plistChanged",
+            "com.apple.LaunchServices.databasechanged",
+            "com.apple.spotlight.indexchanged",
+        ]
+        let logger = Logger(subsystem: "com.mexelrobi.SosliBrowser", category: "cfprefs-reload")
+        logger.notice("cfprefsd reload: posting \(names.count) Darwin notifications")
+
+        var results: [String] = []
+        for name in names {
+            let status = notify_post(name)
+            let line = "\(name) -> \(status == 0 ? "posted" : "failed(\(status))")"
+            results.append(line)
+            if status == 0 {
+                logger.notice("cfprefsd reload: \(name, privacy: .public) posted")
+            } else {
+                logger.error("cfprefsd reload: \(name, privacy: .public) failed(\(status, privacy: .public))")
+            }
+        }
+        logger.notice("cfprefsd reload: batch done")
+
+        let msg = "\n[Notify] batch of \(names.count) notifications:\n" +
+            results.map { "  \($0)" }.joined(separator: "\n")
+        DispatchQueue.main.async {
+            self.log.append(msg)
+            print(msg)
+        }
+    }
+
     func purge() {} // Disabled: the engine stays open permanently!
 }

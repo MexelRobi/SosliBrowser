@@ -19,6 +19,12 @@ struct ContentView: View {
                 VStack(spacing: 40) {
                     Spacer()
                     VStack(spacing: 12) {
+                        Image("Sosli_icon")
+                            .renderingMode(.template)
+                            .resizable()
+                            .foregroundColor(engine.hasActiveExploit ? .red : .white)
+                            .frame(width: 250, height: 250)
+                            .animation(.easeInOut(duration: 0.6), value: engine.hasActiveExploit)
                         Text("SOSLI").font(.system(size: 44, weight: .ultraLight, design: .serif)).foregroundColor(.white).tracking(14)
                         Text("BROWSER").font(.system(size: 10, weight: .light, design: .monospaced)).foregroundColor(.gray).tracking(8)
 

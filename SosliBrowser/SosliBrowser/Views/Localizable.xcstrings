@@ -25,6 +25,9 @@
     "CLOSE" : {
 
     },
+    "Copy" : {
+
+    },
     "Create" : {
 
     },
@@ -35,6 +38,9 @@
 
     },
     "Directory Name" : {
+
+    },
+    "Download to Documents" : {
 
     },
     "Export / Share" : {
@@ -85,10 +91,16 @@
     "No bookmarks yet — tap the bookmark icon in any folder to pin it here." : {
 
     },
+    "NOTIFY ALL (RELOAD SETTINGS)" : {
+
+    },
     "Open any folder and tap the bookmark icon in the toolbar to pin it here." : {
 
     },
     "Open App Sandbox Container" : {
+
+    },
+    "Paste" : {
 
     },
     "Primitive" : {
@@ -152,9 +164,6 @@
 
     },
     "TARGET VECTORS (MAPPED)" : {
-
-    },
-    "TEST PREFS CRASH" : {
 
     },
     "Vector Node" : {
