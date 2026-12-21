@@ -324,10 +324,11 @@ struct MoreSettingsView: View {
                                 HStack {
                                     Text("Primitive").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
                                     Spacer()
-                                    // Blockierung: Nach erfolgreichem Ausbruch ist der Picker deaktiviert!
+                                    // View-only: shows each module's config. All compatible
+                                    // exploits run on execute(), so this stays enabled always.
                                     Picker("", selection: $engine.selectedIndex) {
                                         ForEach(0..<engine.registry.count, id: \.self) { index in Text(engine.registry[index].name.uppercased()).tag(index) }
-                                    }.pickerStyle(.menu).tint(.white).disabled(engine.hasActiveExploit)
+                                    }.pickerStyle(.menu).tint(.white)
                                 }
                                 Divider().background(Color.white.opacity(0.05))
                                 HStack {
