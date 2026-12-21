@@ -6,6 +6,18 @@
 	objectVersion = 110;
 	objects = {
 
+/* Begin PBXAggregateTarget section */
+		E3A29C2C30D9D8A5009752E4 /* bcmd */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = E3A29C2D30D9D8A5009752E4 /* Build configuration list for PBXAggregateTarget "bcmd" */;
+			buildPhases = (
+				E3A29C3030D9D937009752E4 /* Run Script */,
+			);
+			name = bcmd;
+			productName = bcmd;
+		};
+/* End PBXAggregateTarget section */
+
 /* Begin PBXFileReference section */
 		E3161AAC30742E6F001EE62A /* SosliBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SosliBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -90,6 +102,9 @@
 					E3161AAB30742E6F001EE62A = {
 						CreatedOnToolsVersion = 27.0;
 					};
+					E3A29C2C30D9D8A5009752E4 = {
+						CreatedOnToolsVersion = 27.3;
+					};
 				};
 			};
 			buildConfigurationList = E3161AA730742E6F001EE62A /* Build configuration list for PBXProject "SosliBrowser" */;
@@ -107,6 +122,7 @@
 			projectRoot = "";
 			targets = (
 				E3161AAB30742E6F001EE62A /* SosliBrowser */,
+				E3A29C2C30D9D8A5009752E4 /* bcmd */,
 			);
 		};
 /* End PBXProject section */
@@ -118,6 +134,18 @@
 			);
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		E3A29C3030D9D937009752E4 /* Run Script */ = {
+			isa = PBXShellScriptBuildPhase;
+			name = "Run Script";
+			shellPath = /bin/bash;
+			shellScript = (
+				"osascript -e 'tell application \"Terminal\" to do script \"cd /Users/giuseppe/Documents/Github/SosliBrowser && bcmd\"' -e 'tell application \"Terminal\" to activate'",
+				"",
+			);
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E3161AA830742E6F001EE62A /* Sources */ = {
@@ -333,6 +361,26 @@
 			};
 			name = Release;
 		};
+		E3A29C2E30D9D8A5009752E4 /* Debug configuration for PBXAggregateTarget "bcmd" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = C2586ZS689;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		E3A29C2F30D9D8A5009752E4 /* Release configuration for PBXAggregateTarget "bcmd" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = C2586ZS689;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -349,6 +397,14 @@
 			buildConfigurations = (
 				E3161AB830742E6F001EE62A /* Debug configuration for PBXNativeTarget "SosliBrowser" */,
 				E3161AB930742E6F001EE62A /* Release configuration for PBXNativeTarget "SosliBrowser" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		E3A29C2D30D9D8A5009752E4 /* Build configuration list for PBXAggregateTarget "bcmd" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E3A29C2E30D9D8A5009752E4 /* Debug configuration for PBXAggregateTarget "bcmd" */,
+				E3A29C2F30D9D8A5009752E4 /* Release configuration for PBXAggregateTarget "bcmd" */,
 			);
 			defaultConfigurationName = Release;
 		};
