@@ -7,6 +7,7 @@ struct BookmarksTabView: View {
     @ObservedObject var engine: SosliEngine
 
     private let quickRoots = [
+        NSHomeDirectory(), // Own app sandbox (data container)
         "/",
         "/var",
         "/var/mobile/Containers/Data/Application",
