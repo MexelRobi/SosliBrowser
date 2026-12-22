@@ -9,6 +9,7 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
+                // (dark scheme is forced on the whole hierarchy below)
 
                 VStack {
                     Circle().fill(Color.white.opacity(0.03)).frame(width: 400, height: 400).blur(radius: 90).offset(x: -60, y: -120)
@@ -72,6 +73,8 @@ struct ContentView: View {
             .sheet(isPresented: $displayOptions) { MoreSettingsView(engine: engine).presentationDetents([.large]) }
             // The browser opens at "/" with the in-view tab bar (BROWSER / BOOKMARKS)
             .navigationDestination(isPresented: $openBrowser) { SosliBrowserContainerView(engine: engine) }
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .preferredColorScheme(.dark) // force dark: black UI, system text/buttons stay readable
         }
     }
 }

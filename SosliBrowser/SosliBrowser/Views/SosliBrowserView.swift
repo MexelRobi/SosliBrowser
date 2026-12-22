@@ -185,7 +185,7 @@ struct SosliSubBrowserView: View {
             if filteredItems.isEmpty && !internalLoading && !engine.lastListingDiagnostics.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.orange)
-                    Text("LISTING FAILED — ALL ENGINES EMPTY")
+                    Text("LISTING FAILED — NO ACCESS")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
                     ForEach(engine.lastListingDiagnostics, id: \.self) { line in
                         Text(line)
@@ -194,8 +194,16 @@ struct SosliSubBrowserView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 24)
                     }
+                    Text("MANUAL ENGINES (SLOW)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(2)
+                        .foregroundColor(.gray).padding(.top, 6)
+                    HStack(spacing: 10) {
+                        manualButton("INODE", engine: .inode)
+                        manualButton("FTS", engine: .fts)
+                        manualButton("FTW", engine: .ftw)
+                    }
                     Button(action: { reload() }) {
-                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
+                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
                             .padding(.horizontal, 20).padding(.vertical, 8)
                             .background(Capsule().stroke(Color.white.opacity(0.5)))
                     }
@@ -249,6 +257,32 @@ struct SosliSubBrowserView: View {
             Button("Cancel", role: .cancel) { inputName = "" }
             Button("Migrate") { guard let sel = selectedItem else { return }; if engine.renameItem(at: sel.path, to: inputName) { inputName = ""; reload() } }
         }
+    }
+    /// Manual engine button in the failure overlay — runs one slow engine
+    /// (inode/fts/ftw) on demand and reloads the list with its result.
+    private func manualButton(_ title: String, engine requested: ListEngine) -> some View {
+        Button(action: {
+            internalLoading = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let exploit = engine.exploit(for: currentPath) else {
+                    DispatchQueue.main.async { internalLoading = false }
+                    return
+                }
+                let lines = exploit.listDirectory(at: currentPath, maxInode: 350000, engine: requested)
+                DispatchQueue.main.async {
+                    engine.lastListingDiagnostics.append("\(requested.rawValue): \(lines.count) entries (manual)")
+                    internalLoading = false
+                    if !lines.isEmpty { reload() }
+                }
+            }
+        }) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1)
+                .foregroundColor(.white)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(Capsule().stroke(Color.orange.opacity(0.6)))
+        }
+        .buttonStyle(.plain)
     }
     func reload() {
         internalLoading = true
@@ -471,7 +505,10 @@ struct MoreSettingsView: View {
                                     Text("Backend").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
                                     Spacer()
                                     Picker("", selection: $engine.listEngine) {
-                                        ForEach(ListEngine.allCases) { engineCase in
+                                        // inode/fts/ftw are manual-only engines
+                                        // (overlay buttons) — not offered here.
+                                        let manualOnly: [ListEngine] = [.inode, .fts, .ftw]
+                                        ForEach(ListEngine.allCases.filter { !manualOnly.contains($0) }) { engineCase in
                                             Text(engineCase.rawValue.uppercased()).tag(engineCase)
                                         }
                                     }.pickerStyle(.menu).tint(.white)
@@ -480,7 +517,9 @@ struct MoreSettingsView: View {
                                 HStack {
                                     Text("Supported by current").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
                                     Spacer()
-                                    Text(engine.current.supportedEngines.map { $0.rawValue }.joined(separator: ", "))
+                                    // inode/fts/ftw are manual-only — hidden here too.
+                                    let manualOnly: [ListEngine] = [.inode, .fts, .ftw]
+                                    Text(engine.current.supportedEngines.filter { !manualOnly.contains($0) }.map { $0.rawValue }.joined(separator: ", "))
                                         .font(.system(size: 10, design: .monospaced)).foregroundColor(.gray)
                                 }
                                 if engine.listEngine != .auto && !engine.current.supportedEngines.contains(engine.listEngine) {

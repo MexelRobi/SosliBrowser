@@ -26,7 +26,7 @@ struct CacheCleanerView: View {
                     Text("NO CONTAINERS SCANNED")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white.opacity(0.6))
                     Button(action: { scan() }) {
-                        Text("SCAN").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
+                        Text("SCAN").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
                             .padding(.horizontal, 20).padding(.vertical, 8)
                             .background(Capsule().stroke(Color.white.opacity(0.5)))
                     }
@@ -45,6 +45,7 @@ struct CacheCleanerView: View {
                             Button(action: { clean(entry) }) {
                                 Text("CLEAN")
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1)
+                                    .foregroundColor(.orange)
                                     .padding(.horizontal, 14).padding(.vertical, 5)
                                     .background(Capsule().stroke(Color.orange.opacity(0.7)))
                             }
@@ -76,9 +77,12 @@ struct CacheCleanerView: View {
 
     private func scan() {
         scanning = true
-        engine.scanCaches { result in
-            entries = result
-            scanning = false
+        // The escape must be open before any foreign container can be stat'ed.
+        engine.executeIfNeeded {
+            engine.scanCaches { result in
+                entries = result
+                scanning = false
+            }
         }
     }
 

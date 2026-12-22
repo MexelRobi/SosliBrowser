@@ -40,6 +40,9 @@ class SosliEngine: ObservableObject {
     /// Per-path diagnostics from the last listing attempt — one line per
     /// engine tried. Non-empty only when the primary engine came back empty.
     @Published var lastListingDiagnostics: [String] = []
+    /// errno of opendir() on the last empty listing: 0 = folder is genuinely
+    /// empty (no access problem), non-zero = no access at all.
+    @Published var lastListingErrno: Int32 = 0
 
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
@@ -82,6 +85,23 @@ class SosliEngine: ObservableObject {
     }
 
     // MARK: - Execution
+
+    /// Ensures the sandbox escape has run before a feature needs grants.
+    /// Calls execute() when no handles are open yet, then polls until the
+    /// run finished (or nothing was compatible) and calls completion on main.
+    func executeIfNeeded(completion: @escaping () -> Void) {
+        if activeHandles.isEmpty && !isLoading {
+            execute()
+        }
+        func poll() {
+            if !isLoading {
+                completion()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { poll() }
+            }
+        }
+        poll()
+    }
 
     /// Runs ALL compatible exploits so each keeps its path scope open.
     func execute() {
@@ -171,18 +191,29 @@ class SosliEngine: ObservableObject {
             // Exploit-backed listing when a module is responsible for this path
             if let exploit = responsible {
                 var foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
-                if foundLines.isEmpty {
-                    // Empty result → try every supported engine in turn,
-                    // recording a diagnostic line per attempt.
-                    var diagnostics: [String] = ["\(engine.rawValue): 0 entries (opendir errno: \(probeErrno(path)))"]
-                    for fallback in exploit.supportedEngines where fallback != engine {
+                let errno = probeErrno(path)
+                if foundLines.isEmpty && errno != 0 {
+                    // opendir FAILED (EPERM/EACCES/ENOENT) → access problem.
+                    // Try the exploit's own engines in turn; inode/fts/ftw are
+                    // NOT automatic — they are manual buttons in the overlay.
+                    var diagnostics: [String] = ["\(engine.rawValue): 0 entries (opendir errno: \(errno))"]
+                    let autoChain: [ListEngine] = [.pathleak, .badQuery, .hotd0g]
+                    for fallback in autoChain where fallback != engine && exploit.supportedEngines.contains(fallback) {
                         let attempt = exploit.listDirectory(at: path, maxInode: 350000, engine: fallback)
                         diagnostics.append("\(fallback.rawValue): \(attempt.count) entries")
                         if !attempt.isEmpty { foundLines = attempt; break }
                     }
-                    DispatchQueue.main.async { self.lastListingDiagnostics = diagnostics }
+                    if foundLines.isEmpty {
+                        DispatchQueue.main.async { self.lastListingDiagnostics = diagnostics; self.lastListingErrno = errno }
+                    } else {
+                        DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
+                    }
+                } else if foundLines.isEmpty {
+                    // opendir SUCCEEDED but nothing came back → folder is
+                    // genuinely empty. No overlay, no diagnostics.
+                    DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
                 } else {
-                    DispatchQueue.main.async { self.lastListingDiagnostics = [] }
+                    DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
                 }
                 for fullPath in foundLines {
                     let name = (fullPath as NSString).lastPathComponent
@@ -264,21 +295,50 @@ class SosliEngine: ObservableObject {
     /// Scans Library/Caches and tmp under every discovered container.
     /// Completion runs on main.
     func scanCaches(completion: @escaping ([CacheCleanerView.CacheEntry]) -> Void) {
-        let roots = discoveredContainers
+        var roots = discoveredContainers
+        let engine = listEngine
         DispatchQueue.global(qos: .userInitiated).async {
+            // discoveredContainers is only populated after an exploit run —
+            // discover container paths ourselves when it is still empty.
+            if roots.isEmpty {
+                var found: [String] = []
+                let currentOS = UIDevice.current.systemVersion
+                for primitive in self.registry where primitive.isCompatible() {
+                    for vector in primitive.availableVectors(for: currentOS) {
+                        let children = primitive.listDirectory(at: vector.path, maxInode: 350000, engine: engine)
+                        found.append(contentsOf: children)
+                    }
+                }
+                roots = found
+                let msg = "\n[CacheCleaner] discoveredContainers was empty — self-discovered \(found.count) containers"
+                DispatchQueue.main.async { self.log.append(msg) }
+            }
             var results: [CacheCleanerView.CacheEntry] = []
+            var unreachable = 0
+            var zeroSize = 0
             for root in roots {
                 let caches = root + "/Library/Caches"
                 let tmp = root + "/tmp"
-                let cacheSize = self.directorySize(at: caches)
-                let tmpSize = self.directorySize(at: tmp)
-                guard cacheSize > 0 || tmpSize > 0 else { continue }
+                let (cacheSize, cacheErr) = self.directorySize(at: caches)
+                let (tmpSize, tmpErr) = self.directorySize(at: tmp)
+                if cacheErr != 0 && tmpErr != 0 {
+                    unreachable += 1
+                    if unreachable <= 5 { // log first 5 only
+                        DispatchQueue.main.async {
+                            self.log.append("\n[CacheCleaner] unreachable: \(root) (errno \(cacheErr)/\(tmpErr))")
+                        }
+                    }
+                    continue
+                }
+                if cacheSize == 0 && tmpSize == 0 { zeroSize += 1 }
                 let name = (root as NSString).lastPathComponent
                 results.append(CacheCleanerView.CacheEntry(
                     path: root, name: name.isEmpty ? root : name,
                     cacheSize: cacheSize, tmpSize: tmpSize))
             }
             let sorted = results.sorted { ($0.cacheSize + $0.tmpSize) > ($1.cacheSize + $1.tmpSize) }
+            let summary = "\n[CacheCleaner] roots: \(roots.count), listed: \(sorted.count), zero-size: \(zeroSize), unreachable: \(unreachable)"
+            DispatchQueue.main.async { self.log.append(summary) }
             DispatchQueue.main.async { completion(sorted) }
         }
     }
@@ -292,7 +352,7 @@ class SosliEngine: ObservableObject {
             guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for item in items {
                 let full = dir + "/" + item
-                freed += directorySize(at: full)
+                freed += directorySize(at: full).0
                 try? fm.removeItem(atPath: full)
             }
         }
@@ -301,9 +361,13 @@ class SosliEngine: ObservableObject {
         return freed
     }
 
-    /// Recursive byte size of a directory tree (0 if unreachable).
-    private func directorySize(at path: String) -> Int64 {
-        guard let enumerator = FileManager.default.enumerator(atPath: path) else { return 0 }
+    /// Recursive byte size of a directory tree. Returns (bytes, errno):
+    /// errno 0 = ok (possibly empty), non-zero = unreachable (EPERM/ENOENT/...).
+    private func directorySize(at path: String) -> (Int64, Int32) {
+        // Probe with opendir so we can distinguish "empty" from "no access".
+        guard let dir = opendir(path) else { return (0, errno) }
+        closedir(dir)
+        guard let enumerator = FileManager.default.enumerator(atPath: path) else { return (0, errno) }
         var total: Int64 = 0
         while let relative = enumerator.nextObject() as? String {
             let full = path + "/" + relative
@@ -312,7 +376,7 @@ class SosliEngine: ObservableObject {
                 total += size
             }
         }
-        return total
+        return (total, 0)
     }
 
     func triggerRespring() {
