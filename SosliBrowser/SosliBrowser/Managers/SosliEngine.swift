@@ -37,6 +37,10 @@ class SosliEngine: ObservableObject {
         didSet { UserDefaults.standard.set(listEngine.rawValue, forKey: "sosli_list_engine") }
     }
 
+    /// Per-path diagnostics from the last listing attempt — one line per
+    /// engine tried. Non-empty only when the primary engine came back empty.
+    @Published var lastListingDiagnostics: [String] = []
+
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
 
@@ -156,12 +160,30 @@ class SosliEngine: ObservableObject {
         let engine = listEngine // capture on main — background must not touch @Published
 
         DispatchQueue.global(qos: .userInteractive).async {
+            func probeErrno(_ p: String) -> Int32 {
+                guard let d = opendir(p) else { return errno }
+                closedir(d)
+                return 0
+            }
             var results: [SosliFileItem] = []
             let fm = FileManager.default
 
             // Exploit-backed listing when a module is responsible for this path
             if let exploit = responsible {
-                let foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
+                var foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
+                if foundLines.isEmpty {
+                    // Empty result → try every supported engine in turn,
+                    // recording a diagnostic line per attempt.
+                    var diagnostics: [String] = ["\(engine.rawValue): 0 entries (opendir errno: \(probeErrno(path)))"]
+                    for fallback in exploit.supportedEngines where fallback != engine {
+                        let attempt = exploit.listDirectory(at: path, maxInode: 350000, engine: fallback)
+                        diagnostics.append("\(fallback.rawValue): \(attempt.count) entries")
+                        if !attempt.isEmpty { foundLines = attempt; break }
+                    }
+                    DispatchQueue.main.async { self.lastListingDiagnostics = diagnostics }
+                } else {
+                    DispatchQueue.main.async { self.lastListingDiagnostics = [] }
+                }
                 for fullPath in foundLines {
                     let name = (fullPath as NSString).lastPathComponent
                     guard !name.isEmpty else { continue }
@@ -235,6 +257,62 @@ class SosliEngine: ObservableObject {
             }
             DispatchQueue.main.async { completion(searchResults) }
         }
+    }
+
+    // MARK: - Cache Cleaner (Section 1 — ACTIONS)
+
+    /// Scans Library/Caches and tmp under every discovered container.
+    /// Completion runs on main.
+    func scanCaches(completion: @escaping ([CacheCleanerView.CacheEntry]) -> Void) {
+        let roots = discoveredContainers
+        DispatchQueue.global(qos: .userInitiated).async {
+            var results: [CacheCleanerView.CacheEntry] = []
+            for root in roots {
+                let caches = root + "/Library/Caches"
+                let tmp = root + "/tmp"
+                let cacheSize = self.directorySize(at: caches)
+                let tmpSize = self.directorySize(at: tmp)
+                guard cacheSize > 0 || tmpSize > 0 else { continue }
+                let name = (root as NSString).lastPathComponent
+                results.append(CacheCleanerView.CacheEntry(
+                    path: root, name: name.isEmpty ? root : name,
+                    cacheSize: cacheSize, tmpSize: tmpSize))
+            }
+            let sorted = results.sorted { ($0.cacheSize + $0.tmpSize) > ($1.cacheSize + $1.tmpSize) }
+            DispatchQueue.main.async { completion(sorted) }
+        }
+    }
+
+    /// Empties Library/Caches and tmp under `containerPath`. Returns bytes freed.
+    func cleanCache(at containerPath: String) -> Int64 {
+        let fm = FileManager.default
+        var freed: Int64 = 0
+        for sub in ["/Library/Caches", "/tmp"] {
+            let dir = containerPath + sub
+            guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for item in items {
+                let full = dir + "/" + item
+                freed += directorySize(at: full)
+                try? fm.removeItem(atPath: full)
+            }
+        }
+        let msg = "\n[CacheCleaner] freed \(freed) bytes in \(containerPath)"
+        DispatchQueue.main.async { self.log.append(msg) }
+        return freed
+    }
+
+    /// Recursive byte size of a directory tree (0 if unreachable).
+    private func directorySize(at path: String) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(atPath: path) else { return 0 }
+        var total: Int64 = 0
+        while let relative = enumerator.nextObject() as? String {
+            let full = path + "/" + relative
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: full),
+               let size = attrs[.size] as? Int64 {
+                total += size
+            }
+        }
+        return total
     }
 
     func triggerRespring() {

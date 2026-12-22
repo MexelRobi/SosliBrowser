@@ -182,6 +182,25 @@ struct SosliSubBrowserView: View {
             }
             .listStyle(.insetGrouped).background(Color.black).scrollContentBackground(.hidden)
             if internalLoading { ProgressView().tint(.white).scaleEffect(1.5) }
+            if filteredItems.isEmpty && !internalLoading && !engine.lastListingDiagnostics.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.orange)
+                    Text("LISTING FAILED — ALL ENGINES EMPTY")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                    ForEach(engine.lastListingDiagnostics, id: \.self) { line in
+                        Text(line)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.gray)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 24)
+                    }
+                    Button(action: { reload() }) {
+                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
+                            .padding(.horizontal, 20).padding(.vertical, 8)
+                            .background(Capsule().stroke(Color.white.opacity(0.5)))
+                    }
+                }
+            }
         }
         .navigationTitle(currentPath == "/" ? "Root" : (currentPath as NSString).lastPathComponent.prefix(16))
         .navigationBarTitleDisplayMode(.inline)
@@ -257,7 +276,7 @@ struct SosliBrowserRow: View {
                     }.padding(.vertical, 4)
                 }
             } else {
-                NavigationLink(destination: SosliTextEditorView(engine: engine, filePath: item.path)) {
+                NavigationLink(destination: FileViewerRouter.destination(engine: engine, path: item.path)) {
                     HStack(spacing: 14) {
                         Image(systemName: item.name.hasSuffix(".plist") ? "doc.badge.gearshape" : (item.name.hasSuffix(".sqlite") || item.name.hasSuffix(".db") ? "cylinder.split.1x2" : "doc"))
                             .font(.system(size: 14, weight: .ultraLight)).foregroundColor(.gray)
