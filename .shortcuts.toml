@@ -2,4 +2,5 @@
 "Build iPA" = "./SosliBrowser/ipabuild.sh"
 "Kill Process" = "./kill-process.sh"
 "Kill cfprefsd" = "./kill-cfprefsd.sh"
+"Open Folder" = "open ."
 "Signal Process" = "./signal2process.sh"
