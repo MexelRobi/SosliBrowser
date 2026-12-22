@@ -18,6 +18,8 @@ enum FileViewerRouter {
             return AnyView(SosliSQLiteViewer(path: path))
         case "hex", "bin", "dylib", "a", "o", "so", "dat":
             return AnyView(SosliHexViewer(path: path))
+        case "cpbitmap", "cpb":
+            return AnyView(CpbitmapEditorView(engine: engine, path: path))
         default:
             return AnyView(SosliTextEditorView(engine: engine, filePath: path))
         }

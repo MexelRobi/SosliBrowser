@@ -44,6 +44,15 @@ class SosliEngine: ObservableObject {
     /// empty (no access problem), non-zero = no access at all.
     @Published var lastListingErrno: Int32 = 0
 
+    /// Summary of the last cache-cleaner scan — shown by CacheCleanerView
+    /// when the scan came back with zero reachable containers.
+    @Published var lastCacheScanSummary: String = ""
+
+    /// Live progress of the running cache scan (main thread only).
+    @Published var cacheScanPhase: String = ""
+    @Published var cacheScanDone: Int = 0
+    @Published var cacheScanTotal: Int = 0
+
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
 
@@ -188,6 +197,15 @@ class SosliEngine: ObservableObject {
             var results: [SosliFileItem] = []
             let fm = FileManager.default
 
+            // Diagnostics are per-fetch: always reset first so a stale state
+            // from a previous directory can never leak into this one.
+            func setDiagnostics(_ lines: [String], errno: Int32) {
+                DispatchQueue.main.async {
+                    self.lastListingDiagnostics = lines
+                    self.lastListingErrno = errno
+                }
+            }
+
             // Exploit-backed listing when a module is responsible for this path
             if let exploit = responsible {
                 var foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
@@ -204,16 +222,14 @@ class SosliEngine: ObservableObject {
                         if !attempt.isEmpty { foundLines = attempt; break }
                     }
                     if foundLines.isEmpty {
-                        DispatchQueue.main.async { self.lastListingDiagnostics = diagnostics; self.lastListingErrno = errno }
+                        setDiagnostics(diagnostics, errno: errno)
                     } else {
-                        DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
+                        setDiagnostics([], errno: 0)
                     }
-                } else if foundLines.isEmpty {
-                    // opendir SUCCEEDED but nothing came back → folder is
-                    // genuinely empty. No overlay, no diagnostics.
-                    DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
                 } else {
-                    DispatchQueue.main.async { self.lastListingDiagnostics = []; self.lastListingErrno = 0 }
+                    // Either entries came back, or opendir SUCCEEDED with
+                    // nothing inside → genuinely empty. No overlay either way.
+                    setDiagnostics([], errno: 0)
                 }
                 for fullPath in foundLines {
                     let name = (fullPath as NSString).lastPathComponent
@@ -233,6 +249,16 @@ class SosliEngine: ObservableObject {
                     }
                     let isWritable = fm.isWritableFile(atPath: fullPath)
                     results.append(SosliFileItem(name: name, path: fullPath, isDirectory: isDir.boolValue, size: size, permissions: isWritable ? "RW" : "R"))
+                }
+            } else {
+                // No exploit claims this path (e.g. /etc, /usr, /var itself).
+                // Plain listing below is the only option — record its outcome
+                // so the UI never shows a blank screen without a reason.
+                let errno = probeErrno(path)
+                if errno != 0 {
+                    setDiagnostics(["no exploit for path", "opendir: errno \(errno)"], errno: errno)
+                } else {
+                    setDiagnostics([], errno: 0)
                 }
             }
 
@@ -292,63 +318,198 @@ class SosliEngine: ObservableObject {
 
     // MARK: - Cache Cleaner (Section 1 — ACTIONS)
 
-    /// Scans Library/Caches and tmp under every discovered container.
+    /// Scans every cache domain directly under /var/mobile/Library/Caches.
+    /// No app-container resolution — that BFS was the slow part.
     /// Completion runs on main.
     func scanCaches(completion: @escaping ([CacheCleanerView.CacheEntry]) -> Void) {
-        var roots = discoveredContainers
-        let engine = listEngine
-        DispatchQueue.global(qos: .userInitiated).async {
-            // discoveredContainers is only populated after an exploit run —
-            // discover container paths ourselves when it is still empty.
-            if roots.isEmpty {
-                var found: [String] = []
-                let currentOS = UIDevice.current.systemVersion
-                for primitive in self.registry where primitive.isCompatible() {
-                    for vector in primitive.availableVectors(for: currentOS) {
-                        let children = primitive.listDirectory(at: vector.path, maxInode: 350000, engine: engine)
-                        found.append(contentsOf: children)
-                    }
-                }
-                roots = found
-                let msg = "\n[CacheCleaner] discoveredContainers was empty — self-discovered \(found.count) containers"
-                DispatchQueue.main.async { self.log.append(msg) }
+        let engine = listEngine // capture on main — background must not touch @Published
+        let exploits = compatibleExploits
+        func setProgress(_ phase: String, done: Int = 0, total: Int = 0) {
+            DispatchQueue.main.async {
+                self.cacheScanPhase = phase
+                self.cacheScanDone = done
+                self.cacheScanTotal = total
             }
+        }
+        setProgress("LISTING /var/mobile/Library/Caches")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let base = "/var/mobile/Library/Caches"
+            let fm = FileManager.default
+
+            // Plain opendir first — exploit engines only when that fails.
+            func listDomains(_ path: String) -> [String] {
+                if let names = try? fm.contentsOfDirectory(atPath: path), !names.isEmpty {
+                    return names.map { (path as NSString).appendingPathComponent($0) }
+                }
+                if let primitive = exploits.first {
+                    return self.listWithFallback(primitive, at: path, engine: engine)
+                }
+                return []
+            }
+
+            var domains = listDomains(base)
+            if domains.isEmpty {
+                // Try the /private/var spelling as a fallback.
+                domains = listDomains("/private" + base)
+            }
+            let msg = "\n[CacheCleaner] \(base): \(domains.count) cache domains"
+            DispatchQueue.main.async { self.log.append(msg) }
+
             var results: [CacheCleanerView.CacheEntry] = []
             var unreachable = 0
             var zeroSize = 0
-            for root in roots {
-                let caches = root + "/Library/Caches"
-                let tmp = root + "/tmp"
-                let (cacheSize, cacheErr) = self.directorySize(at: caches)
-                let (tmpSize, tmpErr) = self.directorySize(at: tmp)
-                if cacheErr != 0 && tmpErr != 0 {
+            let total = domains.count
+            setProgress("SCANNING LIBRARY/CACHES", done: 0, total: total)
+            let lock = NSLock()
+            var doneCount = 0
+            DispatchQueue.concurrentPerform(iterations: domains.count) { i in
+                let domain = domains[i]
+                let (size, topTuples, err) = self.cacheStats(at: domain, topLimit: 5)
+                lock.lock()
+                doneCount += 1
+                let done = doneCount
+                lock.unlock()
+                // @Published must only be touched on the main thread.
+                DispatchQueue.main.async { self.cacheScanDone = done }
+                if err != 0 {
                     unreachable += 1
                     if unreachable <= 5 { // log first 5 only
                         DispatchQueue.main.async {
-                            self.log.append("\n[CacheCleaner] unreachable: \(root) (errno \(cacheErr)/\(tmpErr))")
+                            self.log.append("\n[CacheCleaner] unreachable: \(domain) (errno \(err))")
                         }
                     }
-                    continue
+                    return
                 }
-                if cacheSize == 0 && tmpSize == 0 { zeroSize += 1 }
-                let name = (root as NSString).lastPathComponent
+                if size == 0 { zeroSize += 1 }
+                let name = (domain as NSString).lastPathComponent
+                let top = topTuples.map { CacheCleanerView.TopFile(name: $0.name, size: $0.size) }
                 results.append(CacheCleanerView.CacheEntry(
-                    path: root, name: name.isEmpty ? root : name,
-                    cacheSize: cacheSize, tmpSize: tmpSize))
+                    path: domain, name: name.isEmpty ? domain : name,
+                    cacheSize: size, tmpSize: 0, topFiles: top))
             }
-            let sorted = results.sorted { ($0.cacheSize + $0.tmpSize) > ($1.cacheSize + $1.tmpSize) }
-            let summary = "\n[CacheCleaner] roots: \(roots.count), listed: \(sorted.count), zero-size: \(zeroSize), unreachable: \(unreachable)"
-            DispatchQueue.main.async { self.log.append(summary) }
-            DispatchQueue.main.async { completion(sorted) }
+            let sorted = results.sorted { $0.cacheSize > $1.cacheSize }
+            let summary = "\n[CacheCleaner] domains: \(domains.count), listed: \(sorted.count), zero-size: \(zeroSize), unreachable: \(unreachable)"
+            DispatchQueue.main.async {
+                self.log.append(summary)
+                self.cacheScanPhase = ""
+                self.cacheScanDone = 0
+                self.cacheScanTotal = 0
+                self.lastCacheScanSummary = "domains: \(domains.count) · listed: \(sorted.count) · zero-size: \(zeroSize) · unreachable: \(unreachable)"
+                completion(sorted)
+            }
         }
     }
 
-    /// Empties Library/Caches and tmp under `containerPath`. Returns bytes freed.
+    /// One pass over `path`: total byte size of all regular files plus the
+    /// `topLimit` biggest ones (relative path, size). Returns errno when the
+    /// directory cannot be opened.
+    private func cacheStats(at path: String, topLimit: Int) -> (size: Int64, top: [(name: String, size: Int64)], errno: Int32) {
+        guard let dir = opendir(path) else { return (0, [], errno) }
+        closedir(dir)
+        guard let enumerator = FileManager.default.enumerator(atPath: path) else { return (0, [], errno) }
+        let fm = FileManager.default
+        var total: Int64 = 0
+        var files: [(name: String, size: Int64)] = []
+        while let relative = enumerator.nextObject() as? String {
+            let full = path + "/" + relative
+            guard let attrs = try? fm.attributesOfItem(atPath: full) else { continue }
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { continue }
+            guard let size = attrs[.size] as? Int64 else { continue }
+            total += size
+            files.append((relative, size))
+        }
+        let top = Array(files.sorted { $0.size > $1.size }.prefix(topLimit))
+        return (total, top, 0)
+    }
+
+    /// Lists `path` with the selected engine; when that comes back empty,
+    /// retries through the automatic fallback chain (pathleak → badQuery →
+    /// hotd0g) — same chain fetchDirectory uses for access problems.
+    private func listWithFallback(_ primitive: ExploitPrimitive, at path: String, engine: ListEngine) -> [String] {
+        var result = primitive.listDirectory(at: path, maxInode: 350000, engine: engine)
+        guard result.isEmpty else { return result }
+        let chain: [ListEngine] = [.pathleak, .badQuery, .hotd0g]
+        for fallback in chain where fallback != engine && primitive.supportedEngines.contains(fallback) {
+            result = primitive.listDirectory(at: path, maxInode: 350000, engine: fallback)
+            if !result.isEmpty { break }
+        }
+        return result
+    }
+
+    /// Lists `path` fast: plain FileManager first (opendir is cheap and works
+    /// once the escape is granted), exploit engines only when plain fails.
+    private func listChildren(_ primitive: ExploitPrimitive, at path: String, engine: ListEngine) -> [String] {
+        let fm = FileManager.default
+        if let names = try? fm.contentsOfDirectory(atPath: path), !names.isEmpty {
+            return names.map { (path as NSString).appendingPathComponent($0) }
+        }
+        return listWithFallback(primitive, at: path, engine: engine)
+    }
+
+    /// Walks down from `roots` (BFS, depth-limited) and collects every
+    /// directory that owns Library/Caches or tmp — the real data containers.
+    /// Also probes the /private/var ↔ /var spelling variants.
+    private func resolveDataContainers(from roots: [String], maxDepth: Int, engine: ListEngine, exploits: [ExploitPrimitive]) -> [String] {
+        let fm = FileManager.default
+        let currentOS = UIDevice.current.systemVersion
+        var candidates: [String] = []
+        var seen = Set<String>()
+        var queue: [(path: String, depth: Int)] = []
+
+        func push(_ path: String, depth: Int) {
+            let normalized = path.hasPrefix("/private/var") ? String(path.dropFirst("/private".count)) : path
+            let variants = [normalized, "/private" + normalized]
+            for v in variants where !seen.contains(v) {
+                seen.insert(v)
+                queue.append((v, depth))
+            }
+        }
+
+        for root in roots { push(root, depth: 0) }
+
+        while let (path, depth) = queue.first {
+            queue.removeFirst()
+
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+
+            // A data container owns Library/Caches or tmp (or Library at all).
+            if fm.fileExists(atPath: path + "/Library") || fm.fileExists(atPath: path + "/tmp") {
+                if !candidates.contains(path) { candidates.append(path) }
+            }
+
+            guard depth < maxDepth else { continue }
+
+            // Enumerate children — plain listing first, exploit only as fallback.
+            guard let primitive = exploits.first(where: { exploit in
+                exploit.availableVectors(for: currentOS).contains { vector in
+                    path.hasPrefix(vector.path) || vector.path.hasPrefix(path)
+                }
+            }) ?? exploits.first else { continue }
+            for child in listChildren(primitive, at: path, engine: engine) {
+                var childIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: child, isDirectory: &childIsDir), childIsDir.boolValue else { continue }
+                // Media holds millions of photo files, never data containers.
+                if (child as NSString).lastPathComponent == "Media" { continue }
+                push(child, depth: depth + 1)
+            }
+        }
+        return candidates
+    }
+
+    /// Empties a cache path. Returns bytes freed.
+    /// Accepts both cache-domain paths (/var/mobile/Library/Caches/<domain>,
+    /// emptied in place) and legacy app-container paths (Library/Caches + tmp).
     func cleanCache(at containerPath: String) -> Int64 {
         let fm = FileManager.default
         var freed: Int64 = 0
-        for sub in ["/Library/Caches", "/tmp"] {
-            let dir = containerPath + sub
+        let targets: [String]
+        if containerPath.contains("/Library/Caches") {
+            targets = [containerPath]
+        } else {
+            targets = [containerPath + "/Library/Caches", containerPath + "/tmp"]
+        }
+        for dir in targets {
             guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for item in items {
                 let full = dir + "/" + item

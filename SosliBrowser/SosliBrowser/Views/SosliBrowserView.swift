@@ -208,6 +208,24 @@ struct SosliSubBrowserView: View {
                             .background(Capsule().stroke(Color.white.opacity(0.5)))
                     }
                 }
+            } else if filteredItems.isEmpty && !internalLoading {
+                // Never a fully blank screen: opendir succeeded (errno 0) but
+                // nothing is inside — say so explicitly.
+                VStack(spacing: 8) {
+                    Image(systemName: "folder").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.gray)
+                    Text("0 ENTRIES")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
+                        .foregroundColor(.white.opacity(0.6))
+                    if engine.lastListingErrno != 0 {
+                        Text("opendir errno: \(engine.lastListingErrno)")
+                            .font(.system(size: 9, design: .monospaced)).foregroundColor(.orange)
+                    }
+                    Button(action: { reload() }) {
+                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                            .padding(.horizontal, 20).padding(.vertical, 8)
+                            .background(Capsule().stroke(Color.white.opacity(0.5)))
+                    }
+                }
             }
         }
         .navigationTitle(currentPath == "/" ? "Root" : (currentPath as NSString).lastPathComponent.prefix(16))
@@ -260,11 +278,13 @@ struct SosliSubBrowserView: View {
     }
     /// Manual engine button in the failure overlay — runs one slow engine
     /// (inode/fts/ftw) on demand and reloads the list with its result.
+    /// The generic engines don't need path ownership: when no exploit claims
+    /// the path, any compatible primitive serves as carrier.
     private func manualButton(_ title: String, engine requested: ListEngine) -> some View {
         Button(action: {
             internalLoading = true
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let exploit = engine.exploit(for: currentPath) else {
+                guard let exploit = engine.exploit(for: currentPath) ?? engine.compatibleExploits.first else {
                     DispatchQueue.main.async { internalLoading = false }
                     return
                 }

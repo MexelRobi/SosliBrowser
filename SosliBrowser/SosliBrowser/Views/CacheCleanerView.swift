@@ -9,39 +9,121 @@ struct CacheCleanerView: View {
     @State private var scanning = false
     @State private var cleanedTotal: Int64 = 0
 
+    struct TopFile: Identifiable {
+        let id = UUID()
+        let name: String
+        let size: Int64
+    }
+
     struct CacheEntry: Identifiable {
         let id = UUID()
         let path: String
         let name: String
         var cacheSize: Int64
         var tmpSize: Int64
+        var topFiles: [TopFile] = []
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if entries.isEmpty && !scanning {
+            if entries.isEmpty && !scanning && engine.lastCacheScanSummary.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "sparkles").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.gray)
                     Text("NO CONTAINERS SCANNED")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white.opacity(0.6))
+                    if !engine.lastCacheScanSummary.isEmpty {
+                        Text(engine.lastCacheScanSummary)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.gray)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        if engine.activeHandles.isEmpty {
+                            Text("ESCAPE NOT GRANTED — RUN EXPLOIT FIRST")
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1)
+                                .foregroundColor(.orange)
+                        }
+                    }
                     Button(action: { scan() }) {
                         Text("SCAN").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
                             .padding(.horizontal, 20).padding(.vertical, 8)
                             .background(Capsule().stroke(Color.white.opacity(0.5)))
                     }
                 }
+            } else if !scanning && entries.isEmpty {
+                // Scan ran but nothing reachable — show why instead of a blank list.
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.orange)
+                    Text("0 CONTAINERS REACHABLE")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                    Text(engine.lastCacheScanSummary)
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.gray)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button(action: { scan() }) {
+                        Text("RESCAN").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                            .padding(.horizontal, 20).padding(.vertical, 8)
+                            .background(Capsule().stroke(Color.white.opacity(0.5)))
+                    }
+                }
+            } else if scanning {
+                // Live progress while the scan runs.
+                VStack(spacing: 14) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.orange)
+                        .scaleEffect(1.4)
+                    Text(engine.cacheScanPhase.isEmpty ? "SCANNING" : engine.cacheScanPhase)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .tracking(1)
+                        .foregroundColor(.white)
+                    if engine.cacheScanTotal > 0 {
+                        let fraction = Double(engine.cacheScanDone) / Double(engine.cacheScanTotal)
+                        ProgressView(value: fraction)
+                            .progressViewStyle(.linear)
+                            .tint(.orange)
+                            .frame(maxWidth: 220)
+                        Text("\(engine.cacheScanDone) / \(engine.cacheScanTotal) CONTAINERS")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.gray)
+                    } else {
+                        Text("…")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.gray)
+                    }
+                }
             } else {
                 List(entries) { entry in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(entry.name)
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        Text("Caches: \(byteString(entry.cacheSize))  ·  tmp: \(byteString(entry.tmpSize))")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.gray)
-                        if entry.cacheSize + entry.tmpSize > 0 {
+                        HStack {
+                            Text(entry.name)
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(byteString(entry.cacheSize))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.orange)
+                        }
+                        if !entry.topFiles.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(entry.topFiles) { file in
+                                    HStack {
+                                        Text(file.name)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundColor(.gray)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(byteString(file.size))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundColor(.white.opacity(0.5))
+                                    }
+                                }
+                            }
+                            .padding(.leading, 6)
+                        }
+                        if entry.cacheSize > 0 {
                             Button(action: { clean(entry) }) {
                                 Text("CLEAN")
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(1)
@@ -58,7 +140,6 @@ struct CacheCleanerView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
-            if scanning { ProgressView().tint(.white).scaleEffect(1.5) }
         }
         .navigationTitle("CACHE CLEANER")
         .navigationBarTitleDisplayMode(.inline)

@@ -4,6 +4,9 @@
     "" : {
 
     },
+    "…" : {
+
+    },
     "%@ (%lld)" : {
       "localizations" : {
         "en" : {
@@ -17,7 +20,23 @@
     "%@ Info" : {
 
     },
+    "%lld / %lld CONTAINERS" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld / %2$lld CONTAINERS"
+          }
+        }
+      }
+    },
     "%lld b" : {
+
+    },
+    "0 CONTAINERS REACHABLE" : {
+
+    },
+    "0 ENTRIES" : {
 
     },
     "App Utilities" : {
@@ -38,16 +57,6 @@
     "CACHE CLEANER" : {
 
     },
-    "Caches: %@  ·  tmp: %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Caches: %1$@  ·  tmp: %2$@"
-          }
-        }
-      }
-    },
     "Cancel" : {
 
     },
@@ -61,6 +70,9 @@
 
     },
     "Copy %@" : {
+
+    },
+    "COULD NOT DECODE CPBITMAP" : {
 
     },
     "COULD NOT DECODE IMAGE" : {
@@ -79,6 +91,9 @@
 
     },
     "Download to Documents" : {
+
+    },
+    "ESCAPE NOT GRANTED — RUN EXPLOIT FIRST" : {
 
     },
     "Export / Share" : {
@@ -156,6 +171,9 @@
     "Open App Sandbox Container" : {
 
     },
+    "opendir errno: %d" : {
+
+    },
     "Paste" : {
 
     },
@@ -181,6 +199,9 @@
 
     },
     "Requires iOS %@+" : {
+
+    },
+    "RESCAN" : {
 
     },
     "RESTART SPRINGBOARD (RESPRING)" : {
