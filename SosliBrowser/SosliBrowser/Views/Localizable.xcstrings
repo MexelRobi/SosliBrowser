@@ -33,6 +33,9 @@
     "%lld b" : {
 
     },
+    "%lld FILES" : {
+
+    },
     "0 CONTAINERS REACHABLE" : {
 
     },
@@ -162,6 +165,9 @@
     "NO CONTAINERS SCANNED" : {
 
     },
+    "NO FILES" : {
+
+    },
     "NOTIFY ALL (RELOAD SETTINGS)" : {
 
     },
@@ -253,6 +259,9 @@
 
     },
     "TARGET VECTORS (MAPPED)" : {
+
+    },
+    "TOTAL" : {
 
     },
     "Vector Node" : {

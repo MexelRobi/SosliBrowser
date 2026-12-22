@@ -400,11 +400,31 @@ class SosliEngine: ObservableObject {
         }
     }
 
+    /// Lists every regular file under a cache domain (recursive), sorted by
+    /// size descending — used by the per-domain detail view.
+    /// Completion runs on main.
+    func listCacheDomain(_ domainPath: String, completion: @escaping ([(path: String, size: Int64)]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var files: [(path: String, size: Int64)] = []
+            let fm = FileManager.default
+            if let enumerator = fm.enumerator(atPath: domainPath) {
+                while let relative = enumerator.nextObject() as? String {
+                    let full = domainPath + "/" + relative
+                    guard let attrs = try? fm.attributesOfItem(atPath: full) else { continue }
+                    guard attrs[.type] as? FileAttributeType == .typeRegular else { continue }
+                    guard let size = attrs[.size] as? Int64 else { continue }
+                    files.append((relative, size))
+                }
+            }
+            let sorted = files.sorted { $0.size > $1.size }
+            DispatchQueue.main.async { completion(sorted) }
+        }
+    }
+
     /// One pass over `path`: total byte size of all regular files plus the
     /// `topLimit` biggest ones (relative path, size). Returns errno when the
     /// directory cannot be opened.
-    private func cacheStats(at path: String, topLimit: Int) -> (size: Int64, top: [(name: String, size: Int64)], errno: Int32) {
-        guard let dir = opendir(path) else { return (0, [], errno) }
+    private func cacheStats(at path: String, topLimit: Int) -> (size: Int64, top: [(name: String, size: Int64)], errno: Int32) {        guard let dir = opendir(path) else { return (0, [], errno) }
         closedir(dir)
         guard let enumerator = FileManager.default.enumerator(atPath: path) else { return (0, [], errno) }
         let fm = FileManager.default

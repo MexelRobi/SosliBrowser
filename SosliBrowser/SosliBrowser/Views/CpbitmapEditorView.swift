@@ -10,16 +10,22 @@ import PhotosUI
 // documents Simon Whitehead's 2011 reverse engineering and dr15's
 // Stack Overflow implementation. Reimplemented here from the published
 // format facts:
-//   [ pixel data ][ footer: 6 × Int32 LE ]
+//   [ pixel data ][ optional metadata ][ footer: 6 × Int32 LE ]
 //   footer: fields[1] = width, fields[2] = height
-//   pixels: BGRA, row alignment depends on the iOS version the file
+//   pixels: BGRA (32 bpp), row alignment depends on the iOS version the file
 //           was written on: ≤ iOS 9 → 4 px, iOS 10/11 → 8 px, ≥ iOS 12 → 16 px
+//
+// Verified against a real sample (248×59, 15182 b): some cpbitmap files are
+// 8-BIT GRAYSCALE masks (text/shape layers), not BGRA — 59 rows × 256 b
+// stride (248 px + 8 b pad), followed by a bplist holding a double (3.0),
+// 4 b padding and the footer. The layout detector therefore tries 32 bpp
+// first (classic wallpapers) and falls back to 8 bpp.
 //
 /// Codec for Apple's `.cpbitmap` container (wallpaper / lock screen images).
 ///
 /// Files newer than iOS 11 can hold several layers. We address the FIRST
 /// pixel block and leave every other byte of the file untouched on save, so
-/// extra layers and the footer survive a round trip.
+/// extra layers, trailing metadata and the footer survive a round trip.
 enum CpbitmapCodec {
 
     /// Row alignments to try, newest first (iOS 12+ default).
@@ -33,12 +39,14 @@ enum CpbitmapCodec {
         let pixelStart: Int   // offset of the first pixel block
         let pixelLength: Int  // strideBytes * height
         let alignment: Int    // row alignment in pixels (4, 8 or 16)
+        let bitsPerPixel: Int // 32 (BGRA) or 8 (grayscale mask)
         let footer: Data      // the original trailing 24 bytes
     }
 
     /// Detects the layout. `alignment` forces a specific row alignment;
     /// nil auto-detects by finding the variant whose pixel block fits the
-    /// file (exact fit first — that is a single-layer file).
+    /// file (exact fit first — that is a single-layer file). 32 bpp is tried
+    /// before 8 bpp so classic BGRA wallpapers keep their layout.
     static func layout(of data: Data, alignment: Int? = nil) -> Layout? {
         guard data.count >= 24 else { return nil }
         var fields: [Int32] = []
@@ -54,38 +62,52 @@ enum CpbitmapCodec {
         guard pixelBudget > 0 else { return nil }
         let candidates = alignment.map { [$0] } ?? alignments
 
-        func make(alignment a: Int, pixelStart: Int, pixelLength: Int) -> Layout {
-            let strideBytes = ((width + a - 1) / a) * a * 4
+        func make(bpp: Int, alignment a: Int, pixelStart: Int, pixelLength: Int) -> Layout {
+            let strideBytes = ((width + a - 1) / a) * a * (bpp / 8)
             return Layout(width: width, height: height, strideBytes: strideBytes,
-                          rowBytes: width * 4, pixelStart: pixelStart,
-                          pixelLength: pixelLength, alignment: a, footer: data.suffix(24))
+                          rowBytes: width * (bpp / 8), pixelStart: pixelStart,
+                          pixelLength: pixelLength, alignment: a,
+                          bitsPerPixel: bpp, footer: data.suffix(24))
         }
 
-        // 1) Single-layer: pixel block ends exactly at the footer.
-        for a in candidates {
-            let strideBytes = ((width + a - 1) / a) * a * 4
-            let pixelLength = strideBytes * height
-            if pixelLength == pixelBudget {
-                return make(alignment: a, pixelStart: 0, pixelLength: pixelLength)
+        for bpp in [32, 8] {
+            // 1) Single-layer: pixel block ends exactly at the footer.
+            for a in candidates {
+                let strideBytes = ((width + a - 1) / a) * a * (bpp / 8)
+                let pixelLength = strideBytes * height
+                if pixelLength == pixelBudget {
+                    return make(bpp: bpp, alignment: a, pixelStart: 0, pixelLength: pixelLength)
+                }
             }
-        }
-        // 2) Multi-layer / trailing metadata: first block starts at offset 0.
-        for a in candidates {
-            let strideBytes = ((width + a - 1) / a) * a * 4
-            let pixelLength = strideBytes * height
-            if pixelLength <= pixelBudget {
-                return make(alignment: a, pixelStart: 0, pixelLength: pixelLength)
+            // 2) Multi-layer / trailing metadata: first block starts at offset 0.
+            for a in candidates {
+                let strideBytes = ((width + a - 1) / a) * a * (bpp / 8)
+                let pixelLength = strideBytes * height
+                if pixelLength <= pixelBudget {
+                    return make(bpp: bpp, alignment: a, pixelStart: 0, pixelLength: pixelLength)
+                }
             }
         }
         return nil
     }
 
-    /// Decodes the first layer into a CGImage. Rows keep their 16 px padding —
+    /// Decodes the first layer into a CGImage. Rows keep their padding —
     /// CGImage accepts a larger `bytesPerRow`, so no repacking is needed.
     static func decode(_ data: Data) -> CGImage? {
         guard let l = layout(of: data) else { return nil }
         let pixelData = data.subdata(in: l.pixelStart..<(l.pixelStart + l.pixelLength))
         guard let provider = CGDataProvider(data: pixelData as CFData) else { return nil }
+
+        if l.bitsPerPixel == 8 {
+            // Grayscale mask: 8 bpp, no alpha.
+            return CGImage(width: l.width, height: l.height,
+                           bitsPerComponent: 8, bitsPerPixel: 8,
+                           bytesPerRow: l.strideBytes,
+                           space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2) ?? CGColorSpaceCreateDeviceGray(),
+                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                           provider: provider, decode: nil,
+                           shouldInterpolate: false, intent: .defaultIntent)
+        }
         // BGRA in memory == little-endian 32 bit with alpha as the first
         // (most significant) component.
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue
@@ -99,15 +121,27 @@ enum CpbitmapCodec {
                        shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    /// Renders `image` into BGRA with 16 px row padding and splices it back
-    /// into `original`, keeping every other byte (extra layers, footer).
+    /// Renders `image` into the file's native pixel format and splices it
+    /// back into `original`, keeping every other byte (extra layers,
+    /// trailing metadata, footer).
     static func encode(_ image: CGImage, into original: Data) -> Data? {
         guard let l = layout(of: original) else { return nil }
 
         var buffer = [UInt8](repeating: 0, count: l.pixelLength)
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue
-            | CGImageAlphaInfo.premultipliedFirst.rawValue
         let drawn: Bool = buffer.withUnsafeMutableBytes { raw in
+            if l.bitsPerPixel == 8 {
+                // Grayscale target — CGContext converts the RGBA source.
+                guard let ctx = CGContext(data: raw.baseAddress,
+                                          width: l.width, height: l.height,
+                                          bitsPerComponent: 8, bytesPerRow: l.strideBytes,
+                                          space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2) ?? CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+                ctx.interpolationQuality = .high
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: l.width, height: l.height))
+                return true
+            }
+            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue
+                | CGImageAlphaInfo.premultipliedFirst.rawValue
             guard let ctx = CGContext(data: raw.baseAddress,
                                       width: l.width, height: l.height,
                                       bitsPerComponent: 8, bytesPerRow: l.strideBytes,
@@ -304,8 +338,8 @@ struct CpbitmapEditorView: View {
             if let d = data { image = CpbitmapCodec.decode(d) }
             let info: String
             if let d = data, let l = CpbitmapCodec.layout(of: d) {
-                let layers = (d.count - 24 - l.pixelLength) > 0 ? " · extra data: \(d.count - 24 - l.pixelLength) b" : ""
-                info = "\(l.width)×\(l.height) · align \(l.alignment)px · stride \(l.strideBytes) b · \(d.count) b\(layers)"
+                let layers = (d.count - 24 - l.pixelLength) > 0 ? " · extra: \(d.count - 24 - l.pixelLength) b" : ""
+                info = "\(l.width)×\(l.height) · \(l.bitsPerPixel) bpp · align \(l.alignment)px · stride \(l.strideBytes) b · \(d.count) b\(layers)"
             } else {
                 info = "invalid footer or truncated pixel data"
             }

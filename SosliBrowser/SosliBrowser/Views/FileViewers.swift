@@ -11,7 +11,7 @@ enum FileViewerRouter {
         let ext = (path as NSString).pathExtension.lowercased()
         switch ext {
         case "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tiff", "ico":
-            return AnyView(SosliImageViewer(path: path))
+            return AnyView(PngEditorView(engine: engine, path: path))
         case "mp4", "mov", "m4v", "avi", "mkv", "mp3", "m4a", "wav", "aac", "flac", "ogg":
             return AnyView(SosliMediaViewer(path: path))
         case "sqlite", "db", "sqlite3":

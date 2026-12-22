@@ -8,14 +8,15 @@ struct CacheCleanerView: View {
     @State private var entries: [CacheEntry] = []
     @State private var scanning = false
     @State private var cleanedTotal: Int64 = 0
+    @State private var selectedEntry: CacheEntry?
 
-    struct TopFile: Identifiable {
+    struct TopFile: Identifiable, Hashable {
         let id = UUID()
         let name: String
         let size: Int64
     }
 
-    struct CacheEntry: Identifiable {
+    struct CacheEntry: Identifiable, Hashable {
         let id = UUID()
         let path: String
         let name: String
@@ -135,11 +136,16 @@ struct CacheCleanerView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectedEntry = entry }
                     .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
                 }
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
             }
+        }
+        .navigationDestination(item: $selectedEntry) { entry in
+            CacheDomainDetailView(engine: engine, entry: entry)
         }
         .navigationTitle("CACHE CLEANER")
         .navigationBarTitleDisplayMode(.inline)
@@ -147,9 +153,6 @@ struct CacheCleanerView: View {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button(action: { scan() }) {
                     Image(systemName: "arrow.clockwise").foregroundColor(.white)
-                }
-                Button(action: { cleanAll() }) {
-                    Image(systemName: "trash").foregroundColor(.orange)
                 }
             }
         }
@@ -176,9 +179,79 @@ struct CacheCleanerView: View {
         }
     }
 
-    private func cleanAll() {
-        for entry in entries where entry.cacheSize + entry.tmpSize > 0 {
-            clean(entry)
+    private func byteString(_ bytes: Int64) -> String {
+        let fmt = ByteCountFormatter()
+        fmt.countStyle = .file
+        return fmt.string(fromByteCount: bytes)
+    }
+}
+
+// MARK: - Domain detail
+
+/// Tapping a cache domain opens this: every file in the domain,
+/// sorted by size descending.
+struct CacheDomainDetailView: View {
+    @ObservedObject var engine: SosliEngine
+    let entry: CacheCleanerView.CacheEntry
+
+    @State private var files: [(path: String, size: Int64)] = []
+    @State private var loading = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if loading {
+                ProgressView().tint(.white).scaleEffect(1.4)
+            } else if files.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 28, weight: .ultraLight)).foregroundColor(.gray)
+                    Text("NO FILES")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .tracking(1).foregroundColor(.white.opacity(0.6))
+                }
+            } else {
+                List {
+                    Section {
+                        HStack {
+                            Text("TOTAL")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .tracking(1).foregroundColor(.gray)
+                            Spacer()
+                            Text(byteString(entry.cacheSize))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.orange)
+                        }
+                        .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+                    }
+                    Section("\(files.count) FILES") {
+                        ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+                            HStack {
+                                Text(file.path)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.white)
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(byteString(file.size))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(.gray)
+                            }
+                            .padding(.vertical, 2)
+                            .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .navigationTitle(entry.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            engine.listCacheDomain(entry.path) { result in
+                files = result
+                loading = false
+            }
         }
     }
 
