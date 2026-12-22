@@ -27,6 +27,15 @@ class SosliEngine: ObservableObject {
     @Published var showHiddenFiles: Bool = (UserDefaults.standard.bool(forKey: "sosli_show_hidden")) {
         didSet { UserDefaults.standard.set(showHiddenFiles, forKey: "sosli_show_hidden") }
     }
+    /// Globally selected directory-listing backend — applies to all paths
+    /// served by any primitive that supports the chosen engine.
+    @Published var listEngine: ListEngine = {
+        if let raw = UserDefaults.standard.string(forKey: "sosli_list_engine"),
+           let engine = ListEngine(rawValue: raw) { return engine }
+        return .auto
+    }() {
+        didSet { UserDefaults.standard.set(listEngine.rawValue, forKey: "sosli_list_engine") }
+    }
 
     var current: ExploitPrimitive { registry[selectedIndex] }
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
@@ -79,6 +88,7 @@ class SosliEngine: ObservableObject {
             return
         }
         isLoading = true
+        let engine = listEngine // capture on main — background must not touch @Published
 
         DispatchQueue.global(qos: .userInitiated).async {
             var tempLog = ""
@@ -93,7 +103,7 @@ class SosliEngine: ObservableObject {
                     mergedHandles[path] = handle
                 }
                 for vector in exploit.availableVectors(for: currentOS) {
-                    let entries = exploit.listDirectory(at: vector.path, maxInode: 500000)
+                    let entries = exploit.listDirectory(at: vector.path, maxInode: 500000, engine: engine)
                     for entry in entries where !localContainers.contains(entry) {
                         localContainers.append(entry)
                     }
@@ -105,6 +115,27 @@ class SosliEngine: ObservableObject {
                 self.activeHandles = mergedHandles
                 self.discoveredContainers = localContainers
                 self.isLoading = false
+            }
+        }
+    }
+
+    /// Async variant of requestJITToken — runs the escape handshake on a
+    /// background queue so the main thread never blocks (the sync version
+    /// hangs the UI when called from onAppear). Completion runs on main.
+    func requestJITTokenAsync(for filePath: String, completion: @escaping (Int64) -> Void) {
+        if let existing = activeHandles[filePath] {
+            completion(existing)
+            return
+        }
+        guard let exploit = exploit(for: filePath) else {
+            completion(-1)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let handle = exploit.runJIT(for: filePath)
+            DispatchQueue.main.async {
+                if handle >= 0 { self.activeHandles[filePath] = handle }
+                completion(handle)
             }
         }
     }
@@ -122,6 +153,7 @@ class SosliEngine: ObservableObject {
 
     func fetchDirectory(at path: String, completion: @escaping ([SosliFileItem]) -> Void) {
         let responsible = exploit(for: path)
+        let engine = listEngine // capture on main — background must not touch @Published
 
         DispatchQueue.global(qos: .userInteractive).async {
             var results: [SosliFileItem] = []
@@ -129,7 +161,7 @@ class SosliEngine: ObservableObject {
 
             // Exploit-backed listing when a module is responsible for this path
             if let exploit = responsible {
-                let foundLines = exploit.listDirectory(at: path, maxInode: 350000)
+                let foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
                 for fullPath in foundLines {
                     let name = (fullPath as NSString).lastPathComponent
                     guard !name.isEmpty else { continue }
@@ -182,6 +214,7 @@ class SosliEngine: ObservableObject {
     // Global recursive iPhone deep search over inodes on a background thread
     func deepSearchFiles(query: String, completion: @escaping ([SosliFileItem]) -> Void) {
         guard !query.isEmpty else { completion([]); return }
+        let engine = listEngine // capture on main — background must not touch @Published
         DispatchQueue.global(qos: .userInteractive).async {
             var searchResults: [SosliFileItem] = []
             let fm = FileManager.default
@@ -190,7 +223,7 @@ class SosliEngine: ObservableObject {
             // Scan all unlocked base paths in parallel — each through its responsible exploit
             for root in self.discoveredContainers {
                 guard let exploit = self.exploit(for: root) else { continue }
-                for subPath in exploit.listDirectory(at: root, maxInode: 150000) {
+                for subPath in exploit.listDirectory(at: root, maxInode: 150000, engine: engine) {
                     let name = (subPath as NSString).lastPathComponent
                     if name.lowercased().contains(lowered) {
                         var isDir: ObjCBool = false

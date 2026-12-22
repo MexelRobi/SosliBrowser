@@ -364,7 +364,8 @@ struct SosliTextEditorView: View {
         }
         .onAppear {
             let actualEngine = engine
-            _ = actualEngine.requestJITToken(for: filePath)
+            // Escape handshake off the main thread — this can block noticeably.
+            actualEngine.requestJITTokenAsync(for: filePath) { _ in }
 
             let fd = open(filePath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
             if fd >= 0 {
@@ -440,6 +441,32 @@ struct MoreSettingsView: View {
                                     Text("Vector Node").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
                                     Spacer()
                                     Text(engine.current.vector).font(.system(size: 11, design: .monospaced)).foregroundColor(.gray)
+                                }
+                            }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("LISTING ENGINE (ALL PATHS)").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
+                            VStack(spacing: 12) {
+                                HStack {
+                                    Text("Backend").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
+                                    Spacer()
+                                    Picker("", selection: $engine.listEngine) {
+                                        ForEach(ListEngine.allCases) { engineCase in
+                                            Text(engineCase.rawValue.uppercased()).tag(engineCase)
+                                        }
+                                    }.pickerStyle(.menu).tint(.white)
+                                }
+                                Divider().background(Color.white.opacity(0.05))
+                                HStack {
+                                    Text("Supported by current").font(.system(size: 13, weight: .light)).foregroundColor(.white.opacity(0.7))
+                                    Spacer()
+                                    Text(engine.current.supportedEngines.map { $0.rawValue }.joined(separator: ", "))
+                                        .font(.system(size: 10, design: .monospaced)).foregroundColor(.gray)
+                                }
+                                if engine.listEngine != .auto && !engine.current.supportedEngines.contains(engine.listEngine) {
+                                    Text("Selected engine not supported by \(engine.current.name) — falls back to native listing.")
+                                        .font(.system(size: 9, design: .monospaced)).foregroundColor(.orange.opacity(0.7))
                                 }
                             }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
                         }

@@ -13,7 +13,6 @@ struct BookmarksTabView: View {
         "/var/mobile/Containers/Data/Application",
         "/private/var/mobile/Library",
         "/private/var/mobile/Media",
-        "/private/var/mobile/Containers"
     ]
 
     var body: some View {
