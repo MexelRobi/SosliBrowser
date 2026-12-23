@@ -81,16 +81,48 @@ class SosliEngine: ObservableObject {
         self.compatible = current.isCompatible()
     }
 
+    /// Engines tried automatically, in order. `.auto` is the primitive's native
+    /// implementation; inode/fts/ftw are excluded on purpose — they are
+    /// manual-only (slow or scope-bound) and live behind the overlay buttons.
+    static let autoChain: [ListEngine] = [.auto, .pathleak, .badQuery, .hotd0g]
+
     // MARK: - Path routing
 
     /// Which exploit is responsible for this path?
+    ///
+    /// A vector root covers itself and its children (forward prefix). Parent
+    /// paths such as `/var` or `/etc` match no vector forward at all, yet they
+    /// must still be routed — otherwise the listing falls through to the
+    /// "no exploit for path" branch and the fallback chain never runs.
+    /// Therefore ancestors match backwards, but are weighted below every real
+    /// forward hit, and the most specific vector wins (not registry order).
     func exploit(for path: String) -> ExploitPrimitive? {
         let currentOS = UIDevice.current.systemVersion
-        return compatibleExploits.first { exploit in
-            exploit.availableVectors(for: currentOS).contains { vector in
-                path.hasPrefix(vector.path) || vector.path.hasPrefix(path)
+        // /var/... and /private/var/... are the same inode — compare both.
+        let variants = path.hasPrefix("/private/var")
+            ? [path, String(path.dropFirst("/private".count))]
+            : [path, "/private" + path]
+
+        var best: (exploit: ExploitPrimitive, score: Int)? = nil
+        for exploit in compatibleExploits {
+            for vector in exploit.availableVectors(for: currentOS) {
+                let score: Int
+                if variants.contains(where: { $0.hasPrefix(vector.path) }) {
+                    // Forward hit: this vector owns the path. Longer vector wins.
+                    score = 10_000 + vector.path.count
+                } else if vector.path.hasPrefix(path) {
+                    // Ancestor hit: the path contains vectors further down.
+                    // Keep it routable, but rank below any forward hit.
+                    score = path.count
+                } else {
+                    continue
+                }
+                if best == nil || score > best!.score {
+                    best = (exploit, score)
+                }
             }
         }
+        return best?.exploit
     }
 
     // MARK: - Execution
@@ -186,6 +218,7 @@ class SosliEngine: ObservableObject {
 
     func fetchDirectory(at path: String, completion: @escaping ([SosliFileItem]) -> Void) {
         let responsible = exploit(for: path)
+        let carriers = compatibleExploits          // captured on main
         let engine = listEngine // capture on main — background must not touch @Published
 
         DispatchQueue.global(qos: .userInteractive).async {
@@ -206,29 +239,41 @@ class SosliEngine: ObservableObject {
                 }
             }
 
-            // Exploit-backed listing when a module is responsible for this path
-            if let exploit = responsible {
-                var foundLines = exploit.listDirectory(at: path, maxInode: 350000, engine: engine)
+            // Exploit-backed listing when a module is responsible for this path.
+            // If none claims it (e.g. /var, /etc), any compatible module still
+            // serves as carrier for the generic enumerators.
+            if let exploit = responsible ?? carriers.first {
+                // Directory listings are produced by inode enumerators that work
+                // without a scope, but descending into the folder and reading file
+                // metadata needs an actual extension for THIS path. Directories
+                // were never granted before — only files were — so every
+                // intermediate folder was enumerable but not openable.
+                if probeErrno(path) != 0 {
+                    _ = self.requestJITToken(for: path)
+                }
+
+                // Try every AUTOMATIC engine in turn until one returns entries.
+                // inode/fts/ftw are deliberately excluded — they are manual-only
+                // (slow or scope-bound) and stay behind the overlay buttons.
+                var diagnostics: [String] = []
+                var foundLines: [String] = []
+                for candidate in Self.autoChain /* native first, then fallbacks */ {
+                    guard candidate == .auto || exploit.supportedEngines.contains(candidate) else { continue }
+                    let attempt = exploit.listDirectory(at: path, maxInode: 350000, engine: candidate)
+                    let label = candidate == .auto ? "auto (native \(exploit.name))" : candidate.rawValue
+                    diagnostics.append("\(label): \(attempt.count) entries")
+                    if !attempt.isEmpty {
+                        foundLines = attempt
+                        break
+                    }
+                }
+
                 let errno = probeErrno(path)
+                // Overlay only when nothing was found AND the folder is actually
+                // inaccessible. A genuinely empty folder stays silent.
                 if foundLines.isEmpty && errno != 0 {
-                    // opendir FAILED (EPERM/EACCES/ENOENT) → access problem.
-                    // Try the exploit's own engines in turn; inode/fts/ftw are
-                    // NOT automatic — they are manual buttons in the overlay.
-                    var diagnostics: [String] = ["\(engine.rawValue): 0 entries (opendir errno: \(errno))"]
-                    let autoChain: [ListEngine] = [.pathleak, .badQuery, .hotd0g]
-                    for fallback in autoChain where fallback != engine && exploit.supportedEngines.contains(fallback) {
-                        let attempt = exploit.listDirectory(at: path, maxInode: 350000, engine: fallback)
-                        diagnostics.append("\(fallback.rawValue): \(attempt.count) entries")
-                        if !attempt.isEmpty { foundLines = attempt; break }
-                    }
-                    if foundLines.isEmpty {
-                        setDiagnostics(diagnostics, errno: errno)
-                    } else {
-                        setDiagnostics([], errno: 0)
-                    }
+                    setDiagnostics(diagnostics, errno: errno)
                 } else {
-                    // Either entries came back, or opendir SUCCEEDED with
-                    // nothing inside → genuinely empty. No overlay either way.
                     setDiagnostics([], errno: 0)
                 }
                 for fullPath in foundLines {
@@ -272,7 +317,7 @@ class SosliEngine: ObservableObject {
                         var isDir: ObjCBool = false
                         fm.fileExists(atPath: fullPath, isDirectory: &isDir)
 
-                        _ = self.requestJITToken(for: fullPath)
+                        if !isDir.boolValue { _ = self.requestJITToken(for: fullPath) }
                         var size: Int64 = 0
                         let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
                         if fd >= 0 {
