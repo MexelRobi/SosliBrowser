@@ -171,6 +171,26 @@ cd SosliBrowser
 2. Set your own bundle identifier and development team; replace the App Group in `SosliBrowser.entitlements` and in `WorseQueryPrimitive.appGroup` if you change it.
 3. Build and run on a physical device.
 
+### Signing the `hotd0g` vector (required)
+
+The `hotd0g` module connects to `com.apple.siri.VoiceShortcuts.xpc`. Without the
+`com.apple.developer.siri` entitlement the kernel sandbox interrupts that XPC
+connection and the module logs `connect failed` / `xpc conn interrupted` in
+`LOGSTREAM` — even though the code itself is fine.
+
+- `SosliBrowser.entitlements` declares `com.apple.developer.siri`.
+- The App ID in the developer portal must have the **SiriKit** capability enabled,
+  and the provisioning profile must be regenerated afterwards; otherwise signing
+  fails or the profile silently drops the entitlement.
+- A free personal team certificate cannot carry this entitlement. Use a paid
+  developer account, or a signing service whose `.mobileprovision` contains
+  `com.apple.developer.siri`.
+- Verify a profile before sideloading:
+
+  ```sh
+  security cms -D -i certificate.mobileprovision | grep -A2 "com.apple.developer.siri"
+  ```
+
 ### Unsigned `.ipa`
 
 ```sh
