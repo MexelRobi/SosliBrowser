@@ -360,14 +360,18 @@ class SosliEngine: ObservableObject {
         let changed: Date? = statOK
             ? Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec))
             : nil
-        let writable = statOK && (st.st_mode & S_IWUSR) != 0
+
+        // Effective access, from access(2). For a symlink this follows the
+        // link, which is what the badge should describe: whether the target
+        // can actually be written through this path.
+        let access = SosliAccess.probe(path: fullPath)
 
         // Locked = we cannot even stat it, or it refuses a read probe.
-        // `access` is one cheap syscall — no descriptor churn per entry, which
-        // matters on folders with thousands of files.
-        var locked = !statOK
-        if !locked, !navigable {
-            locked = access(fullPath, R_OK) != 0
+        // Directories are not read-probed: opendir is the real test and the
+        // browser already reports errno if listing fails.
+        var locked = !statOK || access == .none
+        if !locked, !navigable, !access.canRead {
+            locked = true
         }
 
         // Magic bytes are deliberately NOT read here: listing must stay a
@@ -376,7 +380,7 @@ class SosliEngine: ObservableObject {
         return SosliFileItem(
             name: name, path: fullPath, kind: kind, size: size,
             modified: modified, changed: changed,
-            permissions: writable ? "RW" : "R",
+            mode: st.st_mode, access: access,
             isLocked: locked, magic: .data, linkTarget: linkTarget)
     }
 

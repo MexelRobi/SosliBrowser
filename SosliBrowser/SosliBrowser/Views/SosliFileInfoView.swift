@@ -11,6 +11,7 @@ struct SosliFileInfoView: View {
     // MARK: - Collected metadata (read once on appear)
 
     @State private var posixPerms = ""
+    @State private var symbolicPerms = ""
     @State private var ownerLabel = ""
     @State private var groupLabel = ""
     @State private var creationStr = ""
@@ -31,13 +32,15 @@ struct SosliFileInfoView: View {
 
     private var typeLabel: String {
         if isSymlink { return "Symlink" }
-        return item.isDirectory ? "Directory" : "File"
+        return item.kind.label
     }
 
     private var sizeLabel: String {
-        item.size == 0
-            ? (item.isDirectory ? "—" : "size locked")
-            : ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file)
+        if item.isDirectory { return "—" }
+        if item.isLocked && item.size == 0 { return "[locked]" }
+        let exact = SosliFileItem.exactBytes(item.size)
+        let readableSize = ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)
+        return "\(exact) B (\(readableSize))"
     }
 
     var body: some View {
@@ -65,9 +68,10 @@ struct SosliFileInfoView: View {
 
                 // MARK: Permissions
                 Section {
-                    infoRow("POSIX", posixPerms)
+                    infoRow("Mode", posixPerms.isEmpty ? "—" : "\(symbolicPerms)  \(posixPerms)")
                     infoRow("Owner", ownerLabel)
                     infoRow("Group", groupLabel)
+                    infoRow("Effective", item.accessDescription)
                     boolRow("Readable", readable)
                     boolRow("Writable", writable)
                     boolRow("Executable", executable)
@@ -153,46 +157,64 @@ struct SosliFileInfoView: View {
 
     // MARK: - Metadata loading
 
+    /// Reads everything from `lstat` rather than FileManager: on escaped paths
+    /// `attributesOfItem` returns nil for entries we can still stat, which made
+    /// the sheet show a wall of dashes for perfectly readable files.
     private func loadMetadata() {
-        let fm = FileManager.default
-        let attrs = try? fm.attributesOfItem(atPath: item.path)
+        var st: stat = stat()
+        let ok = Darwin.lstat(item.path, &st) == 0
 
-        // POSIX permissions as octal (e.g. 755)
-        if let perms = attrs?[.posixPermissions] as? NSNumber {
-            let octal = String(perms.int16Value, radix: 8)
-            posixPerms = "\(octal) (\(perms.int16Value))"
+        if ok {
+            let mode = st.st_mode
+            posixPerms = String(mode & 0o7777, radix: 8)
+            symbolicPerms = SosliAccess.symbolicMode(mode)
+
+            ownerLabel = "\(st.st_uid)\(Self.name(forUID: st.st_uid).map { " (\($0))" } ?? "")"
+            groupLabel = "\(st.st_gid)\(Self.name(forGID: st.st_gid).map { " (\($0))" } ?? "")"
+
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            let modDate = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+            modifiedStr = fmt.string(from: modDate)
+            let chgDate = Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec))
+            // iOS rarely keeps a real birthtime; st_birthtimespec is the honest
+            // source when the filesystem has one.
+            let birth = st.st_birthtimespec.tv_sec > 0
+                ? Date(timeIntervalSince1970: TimeInterval(st.st_birthtimespec.tv_sec))
+                : nil
+            creationStr = birth.map { fmt.string(from: $0) } ?? "— (ctime \(fmt.string(from: chgDate)))"
+
+            if (mode & S_IFMT) == S_IFLNK {
+                isSymlink = true
+                var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+                symlinkTarget = readlink(item.path, &buf, buf.count - 1) > 0
+                    ? String(cString: buf) : "—"
+            }
         } else {
-            posixPerms = "—"
+            posixPerms = ""
+            symbolicPerms = ""
+            ownerLabel = "— (lstat failed: errno \(errno))"
+            groupLabel = "—"
+            creationStr = "—"
+            modifiedStr = "—"
         }
 
-        // Owner / group (UID/GID names may be unavailable for foreign IDs)
-        if let uid = attrs?[.ownerAccountID] as? NSNumber {
-            let name = (attrs?[.ownerAccountName] as? String).map { " (\($0))" } ?? ""
-            ownerLabel = "\(uid.intValue)\(name)"
-        } else { ownerLabel = "—" }
+        // Effective access, recomputed here so the sheet is always live even
+        // if the row was rendered minutes ago.
+        let live = SosliAccess.probe(path: item.path)
+        readable = live.canRead
+        writable = live.canWrite
+        executable = live.canExecute
+    }
 
-        if let gid = attrs?[.groupOwnerAccountID] as? NSNumber {
-            let name = (attrs?[.groupOwnerAccountName] as? String).map { " (\($0))" } ?? ""
-            groupLabel = "\(gid.intValue)\(name)"
-        } else { groupLabel = "—" }
+    private static func name(forUID uid: uid_t) -> String? {
+        guard let pw = getpwuid(uid), let name = pw.pointee.pw_name else { return nil }
+        return String(cString: name)
+    }
 
-        // Dates
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        if let d = attrs?[.creationDate] as? Date { creationStr = fmt.string(from: d) }
-        else { creationStr = "—" }
-        if let d = attrs?[.modificationDate] as? Date { modifiedStr = fmt.string(from: d) }
-        else { modifiedStr = "—" }
-
-        // Symlink detection + target
-        if let type = attrs?[.type] as? FileAttributeType, type == .typeSymbolicLink {
-            isSymlink = true
-            symlinkTarget = (try? fm.destinationOfSymbolicLink(atPath: item.path)) ?? "—"
-        }
-
-        // Access flags
-        readable = fm.isReadableFile(atPath: item.path)
-        writable = fm.isWritableFile(atPath: item.path)
-        executable = fm.isExecutableFile(atPath: item.path)
+    private static func name(forGID gid: gid_t) -> String? {
+        guard let gr = getgrgid(gid), let name = gr.pointee.gr_name else { return nil }
+        return String(cString: name)
     }
 }

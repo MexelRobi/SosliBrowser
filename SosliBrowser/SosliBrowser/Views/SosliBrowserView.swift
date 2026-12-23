@@ -354,6 +354,7 @@ struct SosliSubBrowserView: View {
             TextField("absolute path", text: $pathInput)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(.white)
+                .tint(.white)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .onSubmit { openTypedPath() }
@@ -661,14 +662,34 @@ struct SosliBrowserRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Text(item.permissions)
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundColor(item.permissions == "RW" ? .red : .green)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Color.white.opacity(0.04)).cornerRadius(2)
+            permissionBadge
         }
         .padding(.vertical, 4)
         .opacity(zipBusy ? 0.4 : 1)
+    }
+
+    /// Access badge with the mode it came from, e.g. "RW" over "644".
+    /// The colour describes *effective* access, not the on-disk owner bits:
+    /// green = writable, grey = read-only, orange = nothing at all.
+    private var permissionBadge: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(item.permissionBadge)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundColor(badgeTint)
+            if !item.octalMode.isEmpty {
+                Text(item.octalMode)
+                    .font(.system(size: 7, design: .monospaced))
+                    .foregroundColor(.gray.opacity(0.7))
+            }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(Color.white.opacity(0.04)).cornerRadius(2)
+    }
+
+    private var badgeTint: Color {
+        if item.isLocked || item.access == .none { return .orange }
+        if item.access == .unknown { return .gray }
+        return item.access.isWritable ? .green : .gray
     }
 
     /// Metadata line using the type sniffed for this row (listing leaves the
@@ -784,97 +805,6 @@ struct SosliShareSheet: View {
     }
 }
 
-struct SosliTextEditorView: View {
-    @ObservedObject var engine: SosliEngine
-    let filePath: String
-    @State private var fileContent: String = ""
-    @State private var isBinaryPlist = false
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            TextEditor(text: $fileContent)
-                .font(.system(size: 11, weight: .light, design: .monospaced)).foregroundColor(.white)
-                .tint(.white)
-                .scrollContentBackground(.hidden).background(Color(red: 0.03, green: 0.03, blue: 0.05)).padding(10)
-
-        }
-        .background(Color.black)
-        .navigationTitle((filePath as NSString).lastPathComponent)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if let url = engine.exportURL {
-                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }.foregroundColor(.white)
-                }
-                Button(action: {
-                    let item = SosliFileItem(name: (filePath as NSString).lastPathComponent, path: filePath, isDirectory: false, size: 0, permissions: "R")
-                    _ = engine.downloadToDocuments(for: item)
-                }) {
-                    Image(systemName: "arrow.down.circle").foregroundColor(.white)
-                }
-                Button("SAVE") {
-                    var writeOK = false
-                    if isBinaryPlist, let xmlData = fileContent.data(using: .utf8) {
-                        if let plistObj = try? PropertyListSerialization.propertyList(from: xmlData, options: [], format: nil),
-                           let binaryData = try? PropertyListSerialization.data(fromPropertyList: plistObj, format: .binary, options: 0) {
-                            writeOK = (try? binaryData.write(to: URL(fileURLWithPath: filePath), options: .atomic)) != nil
-                        }
-                    } else {
-                        writeOK = (try? fileContent.write(to: URL(fileURLWithPath: filePath), atomically: true, encoding: .utf8)) != nil
-                    }
-
-                    // After a direct write into a Preferences plist, force cfprefsd
-                    // to reload that domain from disk (proven to work: sync=true).
-                    if writeOK, filePath.contains("/Library/Preferences/") {
-                        let domain = (filePath as NSString).lastPathComponent
-                            .replacingOccurrences(of: ".plist", with: "")
-                        let synced = CFPreferencesAppSynchronize(domain as CFString)
-                        engine.log.append("\n[Editor] Direct write to \(domain).plist — cfprefsd sync: \(synced)")
-                    }
-
-                    dismiss()
-                }
-                .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(.green)
-            }
-        }
-        .onAppear {
-            let actualEngine = engine
-            // Escape handshake off the main thread — this can block noticeably.
-            actualEngine.requestJITTokenAsync(for: filePath) { _ in }
-
-            let fd = open(filePath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-            if fd >= 0 {
-                let size = lseek(fd, 0, SEEK_END)
-                if size > 0 {
-                    lseek(fd, 0, SEEK_SET)
-                    let buffer = UnsafeMutablePointer<CChar>.allocate(capacity: Int(size) + 1)
-                    let readBytes = read(fd, buffer, Int(size))
-                    if readBytes >= 0 {
-                        buffer[readBytes] = 0
-                        let rawStr = String(cString: buffer)
-                        if rawStr.hasPrefix("bplist") {
-                            isBinaryPlist = true
-                            if let data = FileManager.default.contents(atPath: filePath),
-                               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-                               let xmlData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
-                                fileContent = String(data: xmlData, encoding: .utf8) ?? rawStr
-                            } else { fileContent = rawStr }
-                        } else { fileContent = rawStr }
-                    }
-                    buffer.deallocate()
-                }
-                close(fd)
-            }
-            if fileContent.isEmpty {
-                if let content = try? String(contentsOfFile: filePath, encoding: .utf8) { fileContent = content }
-                else { fileContent = "[Binary Stream Asset / DB Node / Encrypted Schema Block]" }
-            }
-            engine.prepareExport(for: SosliFileItem(name: (filePath as NSString).lastPathComponent, path: filePath, isDirectory: false, size: 0, permissions: "R"))
-        }
-        .onDisappear { engine.exportURL = nil }
-    }
-}
 struct MoreSettingsView: View {
     @Environment(\.dismiss) var dismiss
     @ObservedObject var engine: SosliEngine

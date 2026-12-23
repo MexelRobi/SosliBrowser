@@ -49,10 +49,19 @@
         }
       }
     },
+    "|" : {
+
+    },
+    "|%@|" : {
+
+    },
     "0 CONTAINERS REACHABLE" : {
 
     },
     "0 ENTRIES" : {
+
+    },
+    "AA BB" : {
 
     },
     "absolute path" : {
@@ -124,7 +133,19 @@
     "Download with WAL bundle" : {
 
     },
+    "EDIT" : {
+
+    },
     "Edit as Text" : {
+
+    },
+    "Edit cell" : {
+
+    },
+    "Enable" : {
+
+    },
+    "Enable editing?" : {
 
     },
     "ESCAPE NOT GRANTED — RUN EXPLOIT FIRST" : {
@@ -190,6 +211,9 @@
     "LISTING FAILED — NO ACCESS" : {
 
     },
+    "LOAD %lld ROWS" : {
+
+    },
     "LOCKED" : {
 
     },
@@ -241,6 +265,9 @@
     "NOTIFY ALL (RELOAD SETTINGS)" : {
 
     },
+    "offset" : {
+
+    },
     "OK" : {
 
     },
@@ -257,6 +284,9 @@
 
     },
     "Paste" : {
+
+    },
+    "PATCH" : {
 
     },
     "Path Bar…" : {
@@ -278,6 +308,9 @@
 
     },
     "Quick Scan (recursive)" : {
+
+    },
+    "read-only" : {
 
     },
     "Remove" : {
@@ -305,6 +338,15 @@
 
     },
     "Root Map" : {
+
+    },
+    "RUN" : {
+
+    },
+    "RUNNING…" : {
+
+    },
+    "Save" : {
 
     },
     "SAVE" : {
@@ -349,6 +391,9 @@
     "SOSLI" : {
 
     },
+    "SQL" : {
+
+    },
     "START SCAN" : {
 
     },
@@ -382,6 +427,9 @@
     "Unlimited — bounded only by the safety caps (400k entries / 45 s)." : {
 
     },
+    "value" : {
+
+    },
     "Vector Node" : {
 
     },
@@ -389,6 +437,15 @@
 
     },
     "Write" : {
+
+    },
+    "WRITE ENABLED" : {
+
+    },
+    "WRITES" : {
+
+    },
+    "Writes go directly into the live database at\n%@\n\nThis is a system file. Editing it can corrupt the app that owns it. Make sure you have a copy first." : {
 
     },
     "YES" : {

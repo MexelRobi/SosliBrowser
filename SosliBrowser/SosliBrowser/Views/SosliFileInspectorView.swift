@@ -43,6 +43,15 @@ struct SosliFileInspectorView: View {
         }
         .navigationTitle((path as NSString).lastPathComponent.prefix(24))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(destination: SosliTextEditorView(engine: engine, filePath: path)) {
+                    Text("EDIT")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+            }
+        }
         .onAppear(perform: load)
     }
 

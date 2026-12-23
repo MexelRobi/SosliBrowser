@@ -51,8 +51,12 @@ struct SosliFileItem: Identifiable, Hashable {
     let modified: Date?
     /// Creation / status-change date, when available.
     let changed: Date?
-    /// "RW" (writable) or "R" (readable only) — kept from the original UI.
-    let permissions: String
+    /// Raw POSIX mode from `lstat` (type bits included). 0 when unknown.
+    let mode: mode_t
+    /// Effective access of THIS process, from `access(2)` — not the owner bits
+    /// of `st_mode`. The old `S_IWUSR` check reported "R" for every non-owned
+    /// file inside an escaped container, even when the write would succeed.
+    let access: SosliAccess
     /// True when the entry could not even be stat'ed or read (EPERM/EACCES).
     let isLocked: Bool
     /// Magic-byte classification, resolved lazily by the row.
@@ -63,9 +67,20 @@ struct SosliFileItem: Identifiable, Hashable {
     var isDirectory: Bool { kind == .directory }
     var isSymlink: Bool { kind == .symlink }
 
+    /// Compact badge for the row: "RW", "RO", "W", or "—" when unreadable.
+    var permissionBadge: String { access.badge }
+    /// Octal mode without the type bits, e.g. "644". Empty when unknown.
+    var octalMode: String {
+        guard mode != 0 else { return "" }
+        return String(mode & 0o7777, radix: 8)
+    }
+    /// Human-readable effective access, for the Info sheet.
+    var accessDescription: String { access.description }
+
     init(id: UUID = UUID(), name: String, path: String, kind: SosliFileKind,
          size: Int64, modified: Date?, changed: Date? = nil,
-         permissions: String, isLocked: Bool = false,
+         mode: mode_t = 0, access: SosliAccess = .unknown,
+         isLocked: Bool = false,
          magic: FileMagicType = .data, linkTarget: String? = nil) {
         self.id = id
         self.name = name
@@ -74,18 +89,23 @@ struct SosliFileItem: Identifiable, Hashable {
         self.size = size
         self.modified = modified
         self.changed = changed
-        self.permissions = permissions
+        self.mode = mode
+        self.access = access
         self.isLocked = isLocked
         self.magic = magic
         self.linkTarget = linkTarget
     }
 
-    /// Legacy convenience used by older call sites (editor, exporters).
-    init(name: String, path: String, isDirectory: Bool, size: Int64, permissions: String) {
+    /// Convenience for call sites that only have a path (editors, exporters).
+    /// Access and mode are probed here, so the badge is never a guess.
+    init(name: String, path: String, isDirectory: Bool, size: Int64) {
+        let probed = SosliAccess.probe(path: path)
+        var st: stat = stat()
+        let mode = Darwin.lstat(path, &st) == 0 ? st.st_mode : 0
         self.init(name: name, path: path,
                   kind: isDirectory ? .directory : .file,
                   size: size, modified: nil,
-                  permissions: permissions, isLocked: false,
+                  mode: mode, access: probed, isLocked: probed == .none,
                   magic: .data, linkTarget: nil)
     }
 

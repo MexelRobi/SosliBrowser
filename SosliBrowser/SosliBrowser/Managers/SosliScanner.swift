@@ -304,11 +304,13 @@ final class SosliScanner {
                     // No magic sniffing here: a bare census can match 20k
                     // entries, and one `open` per match would dominate the walk.
                     // The UI sniffs only what it actually renders.
-                    let writable = (st.st_mode & S_IWUSR) != 0
+                    // Access is probed for matches only — three access() calls
+                    // per hit, not per visited entry.
+                    let access = SosliAccess.probe(path: full)
                     let item = SosliFileItem(
                         name: name, path: full, kind: kind, size: size,
                         modified: modified, changed: changed,
-                        permissions: writable ? "RW" : "R",
+                        mode: st.st_mode, access: access,
                         isLocked: isLocked || !statOK,
                         magic: .data, linkTarget: linkTarget)
                     results.append(item)
