@@ -51,10 +51,24 @@ struct SosliAccess: OptionSet, Hashable, CustomStringConvertible {
         return parts.joined(separator: " + ")
     }
 
-    /// One `access(2)` call per class. Uses `F_OK` first so a missing path is
-    /// reported as `.none` rather than looking like a permissions problem.
+    /// One `access(2)` call per class — the authoritative answer.
+    ///
+    /// This is the ONLY probe in the app. The browser row, the Info sheet, the
+    /// editor and the scan results all route through it, so they can never
+    /// disagree: a row that says "RO" and an Info sheet that says "write" was
+    /// exactly the bug that came from having a cheaper second implementation.
     static func probe(path: String) -> SosliAccess {
         guard access(path, F_OK) == 0 else { return .none }
+        return probe(path: path, knownExists: true)
+    }
+
+    /// Same probe, minus the existence check — for callers that already have a
+    /// successful `lstat` for this path. Saves one of four syscalls without
+    /// changing a single answer.
+    static func probe(path: String, knownExists: Bool) -> SosliAccess {
+        if !knownExists {
+            guard access(path, F_OK) == 0 else { return .none }
+        }
         var result: SosliAccess = []
         if access(path, R_OK) == 0 { result.insert(.read) }
         if access(path, W_OK) == 0 { result.insert(.write) }

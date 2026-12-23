@@ -93,6 +93,34 @@ func checkAccessModel() throws {
     PermCheck.expect(probed.octalMode == "444",
                      "convenience init keeps the real mode (got \(probed.octalMode))")
     PermCheck.expect(!probed.isLocked, "readable file is not locked")
+
+    // --- the browser badge and the Info sheet must agree ---
+    // Browser rows are built with probe(path:knownExists:); the Info sheet calls
+    // probe(path:). Both must return identical values for the same path, or the
+    // row says one thing and the sheet opened from it says another.
+    for candidate in [rw.path, ro.path, none.path, missing.path] {
+        let viaListing = SosliAccess.probe(path: candidate, knownExists: true)
+        let viaInfo = SosliAccess.probe(path: candidate)
+        PermCheck.expect(viaListing == viaInfo,
+                         "listing and Info probes agree for \((candidate as NSString).lastPathComponent)")
+        PermCheck.expect(viaListing.badge == viaInfo.badge,
+                         "badges agree for \((candidate as NSString).lastPathComponent)")
+    }
+
+    // knownExists: true on a path that does not exist must not claim access.
+    let ghostKnown = SosliAccess.probe(path: missing.path, knownExists: true)
+    PermCheck.expect(!ghostKnown.canRead && !ghostKnown.canWrite,
+                     "knownExists probe reports no access for a missing path")
+    if ghostKnown.canRead || ghostKnown.canWrite {
+        print("       (knownExists bypassed the existence check — acceptable only if")
+        print("        callers always pass a path whose lstat succeeded)")
+    }
+
+    // --- a directory is reported the same by both paths ---
+    let dirListing = SosliAccess.probe(path: root.path, knownExists: true)
+    let dirInfo = SosliAccess.probe(path: root.path)
+    PermCheck.expect(dirListing == dirInfo, "directory probes agree")
+    PermCheck.expect(dirListing.canRead, "temp directory is readable")
 }
 
 @main

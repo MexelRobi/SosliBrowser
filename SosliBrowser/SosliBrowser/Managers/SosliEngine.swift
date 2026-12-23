@@ -185,9 +185,20 @@ class SosliEngine: ObservableObject {
         }
     }
 
+    /// Paths whose escape handshake is currently in flight. Without this, every
+    /// row that appears starts its own runJIT for the same folder — the escape
+    /// runs N times in parallel and each completion re-renders the UI. Guarded
+    /// by `jitLock` because requesters arrive from several threads.
+    private var jitInFlight: Set<String> = []
+    private var jitWaiters: [String: [(Int64) -> Void]] = [:]
+    private let jitLock = NSLock()
+
     /// Async variant of requestJITToken — runs the escape handshake on a
     /// background queue so the main thread never blocks (the sync version
     /// hangs the UI when called from onAppear). Completion runs on main.
+    ///
+    /// Requests for a path already being opened join that request instead of
+    /// starting a second handshake.
     func requestJITTokenAsync(for filePath: String, completion: @escaping (Int64) -> Void) {
         if let existing = activeHandles[filePath] {
             completion(existing)
@@ -197,16 +208,33 @@ class SosliEngine: ObservableObject {
             completion(-1)
             return
         }
+
+        jitLock.lock()
+        if jitWaiters[filePath] != nil {
+            // A handshake for this path is already running: subscribe to it.
+            jitWaiters[filePath]?.append(completion)
+            jitLock.unlock()
+            return
+        }
+        jitWaiters[filePath] = [completion]
+        jitLock.unlock()
+
         DispatchQueue.global(qos: .userInitiated).async {
             let handle = exploit.runJIT(for: filePath)
+
+            self.jitLock.lock()
+            let waiters = self.jitWaiters.removeValue(forKey: filePath) ?? []
+            self.jitLock.unlock()
+
             DispatchQueue.main.async {
                 if handle >= 0 { self.activeHandles[filePath] = handle }
-                completion(handle)
+                for waiter in waiters { waiter(handle) }
             }
         }
     }
 
     /// Request a JIT handle through the exploit responsible for the path.
+    /// Blocking — never call this from the main thread; use the async variant.
     func requestJITToken(for filePath: String) -> Int64 {
         if let existing = activeHandles[filePath] { return existing }
         guard let exploit = exploit(for: filePath) else { return -1 }
@@ -250,7 +278,11 @@ class SosliEngine: ObservableObject {
                 // were never granted before — only files were — so every
                 // intermediate folder was enumerable but not openable.
                 if probeErrno(path) != 0 {
-                    _ = self.requestJITToken(for: path)
+                    // Fire-and-forget: the escape handshake can take a while and
+                    // the listing below does not need it (exploit engines work
+                    // without a scope). Blocking here serialised the whole fetch
+                    // behind the handshake.
+                    self.requestJITTokenAsync(for: path) { _ in }
                 }
 
                 // Try every AUTOMATIC engine in turn until one returns entries.
@@ -277,10 +309,11 @@ class SosliEngine: ObservableObject {
                 } else {
                     setDiagnostics([], errno: 0)
                 }
-                for fullPath in foundLines {
-                    guard let item = SosliEngine.makeItem(at: fullPath, engine: self) else { continue }
-                    results.append(item)
-                }
+                // Metadata for N entries is N lstat + up to 4 access() calls.
+                // Building them one at a time over a 5000-entry folder is the
+                // remaining listing stall, so split across workers. Order is
+                // restored afterwards; makeItem is pure apart from the lstat.
+                results = SosliEngine.buildItems(for: foundLines)
             } else {
                 // No exploit claims this path (e.g. /etc, /usr, /var itself).
                 // Plain listing below is the only option — record its outcome
@@ -298,11 +331,8 @@ class SosliEngine: ObservableObject {
             // behavior as the original engine.
             if results.isEmpty {
                 if let files = try? fm.contentsOfDirectory(atPath: path) {
-                    for name in files {
-                        let fullPath = (path as NSString).appendingPathComponent(name)
-                        guard let item = SosliEngine.makeItem(at: fullPath, engine: self) else { continue }
-                        results.append(item)
-                    }
+                    let fullPaths = files.map { (path as NSString).appendingPathComponent($0) }
+                    results = SosliEngine.buildItems(for: fullPaths)
                 }
             }
             let sorted = results.sorted { $0.isDirectory && !$1.isDirectory }
@@ -316,7 +346,7 @@ class SosliEngine: ObservableObject {
     /// symlinks, never follows a link out of the sandbox, and works on entries
     /// whose contents are unreadable. A failing entry becomes a `[Locked]` row
     /// instead of aborting the whole listing.
-    static func makeItem(at fullPath: String, engine: SosliEngine?) -> SosliFileItem? {
+    static func makeItem(at fullPath: String) -> SosliFileItem? {
         let name = (fullPath as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
 
@@ -361,14 +391,15 @@ class SosliEngine: ObservableObject {
             ? Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec))
             : nil
 
-        // Effective access, from access(2). For a symlink this follows the
-        // link, which is what the badge should describe: whether the target
-        // can actually be written through this path.
-        let access = SosliAccess.probe(path: fullPath)
+        // Authoritative access — the same probe the Info sheet uses, so the row
+        // badge and the sheet can never contradict each other. `lstat` already
+        // succeeded, which proves the path exists, so the F_OK check is skipped
+        // (three syscalls instead of four).
+        let access: SosliAccess = statOK
+            ? SosliAccess.probe(path: fullPath, knownExists: true)
+            : .none
 
         // Locked = we cannot even stat it, or it refuses a read probe.
-        // Directories are not read-probed: opendir is the real test and the
-        // browser already reports errno if listing fails.
         var locked = !statOK || access == .none
         if !locked, !navigable, !access.canRead {
             locked = true
@@ -382,6 +413,46 @@ class SosliEngine: ObservableObject {
             modified: modified, changed: changed,
             mode: st.st_mode, access: access,
             isLocked: locked, magic: .data, linkTarget: linkTarget)
+    }
+
+    /// Builds rows for a whole listing, fanning the per-entry syscalls
+    /// (`lstat` + up to four `access`) across workers.
+    ///
+    /// A folder with 5000 entries means 5000 serialised lstat calls otherwise,
+    /// which is exactly the pause you feel on a big cache directory. Small
+    /// folders are built inline: below the threshold the dispatch costs more
+    /// than the calls. Output order matches the input order.
+    static func buildItems(for paths: [String]) -> [SosliFileItem] {
+        guard !paths.isEmpty else { return [] }
+        if paths.count < 64 {
+            return paths.compactMap { makeItem(at: $0) }
+        }
+
+        let workers = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
+        let chunk = (paths.count + workers - 1) / workers
+        var buckets = [[SosliFileItem?]](repeating: [], count: workers)
+        let lock = NSLock()
+
+        DispatchQueue.concurrentPerform(iterations: workers) { index in
+            let start = index * chunk
+            guard start < paths.count else {
+                lock.lock(); buckets[index] = []; lock.unlock()
+                return
+            }
+            let end = min(start + chunk, paths.count)
+            let slice: [SosliFileItem?] = paths[start..<end].map {
+                makeItem(at: $0)
+            }
+            lock.lock(); buckets[index] = slice; lock.unlock()
+        }
+
+        // Reassemble in the original order so the UI does not reshuffle.
+        var out: [SosliFileItem] = []
+        out.reserveCapacity(paths.count)
+        for bucket in buckets {
+            for case let item? in bucket { out.append(item) }
+        }
+        return out
     }
 
     /// Folder-aware destination for an entry. nil = not a folder at all.
@@ -739,39 +810,66 @@ class SosliEngine: ObservableObject {
             let msg = "\n[CacheCleaner] \(base): \(domains.count) cache domains"
             DispatchQueue.main.async { self.log.append(msg) }
 
-            var results: [CacheCleanerView.CacheEntry] = []
             var unreachable = 0
             var zeroSize = 0
             let total = domains.count
             setProgress("SCANNING LIBRARY/CACHES", done: 0, total: total)
+
+            // All shared mutable state is behind `lock`.
+            //
+            // The previous version appended to a shared `results` array from
+            // inside concurrentPerform and bumped `unreachable`/`zeroSize`
+            // unguarded. That is an unsynchronised Swift Array mutation: one
+            // thread reallocates the buffer while another writes into the old
+            // one, which is exactly the EXC_BAD_ACCESS at the append line.
+            // Even `slots[i] = ...` on a captured array is unsound (the CoW
+            // uniqueness check can hand a copy to a background thread), so
+            // results are collected under the lock and reassembled by index
+            // afterwards to keep a stable domain order.
             let lock = NSLock()
             var doneCount = 0
-            DispatchQueue.concurrentPerform(iterations: domains.count) { i in
+            var collected: [(index: Int, entry: CacheCleanerView.CacheEntry)] = []
+
+            DispatchQueue.concurrentPerform(iterations: total) { i in
                 let domain = domains[i]
                 let (size, topTuples, err) = self.cacheStats(at: domain, topLimit: 5)
+
                 lock.lock()
                 doneCount += 1
                 let done = doneCount
+                if err != 0 { unreachable += 1 }
+                if err == 0 && size == 0 { zeroSize += 1 }
+                let unreachableSoFar = unreachable
                 lock.unlock()
+
                 // @Published must only be touched on the main thread.
                 DispatchQueue.main.async { self.cacheScanDone = done }
+
                 if err != 0 {
-                    unreachable += 1
-                    if unreachable <= 5 { // log first 5 only
+                    if unreachableSoFar <= 5 { // log first 5 only
                         DispatchQueue.main.async {
                             self.log.append("\n[CacheCleaner] unreachable: \(domain) (errno \(err))")
                         }
                     }
                     return
                 }
-                if size == 0 { zeroSize += 1 }
+
                 let name = (domain as NSString).lastPathComponent
                 let top = topTuples.map { CacheCleanerView.TopFile(name: $0.name, size: $0.size) }
-                results.append(CacheCleanerView.CacheEntry(
+                let entry = CacheCleanerView.CacheEntry(
                     path: domain, name: name.isEmpty ? domain : name,
-                    cacheSize: size, tmpSize: 0, topFiles: top))
+                    cacheSize: size, tmpSize: 0, topFiles: top)
+
+                lock.lock()
+                collected.append((i, entry))
+                lock.unlock()
             }
-            let sorted = results.sorted { $0.cacheSize > $1.cacheSize }
+
+            // Workers are done, so `collected` is exclusively ours now.
+            let sorted = collected
+                .sorted { $0.index < $1.index }
+                .map(\.entry)
+                .sorted { $0.cacheSize > $1.cacheSize }
             let summary = "\n[CacheCleaner] domains: \(domains.count), listed: \(sorted.count), zero-size: \(zeroSize), unreachable: \(unreachable)"
             DispatchQueue.main.async {
                 self.log.append(summary)
@@ -968,13 +1066,48 @@ class SosliEngine: ObservableObject {
     func createSymbolicLink(at basePath: String, linkName: String, pointingTo targetPath: String) -> Bool {
         return symlink(targetPath, basePath + "/" + linkName) == 0
     }
-    func prepareExport(for item: SosliFileItem) {
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(item.name)
-        try? FileManager.default.removeItem(at: tempURL)
-        if let data = FileManager.default.contents(atPath: item.path) {
-            try? data.write(to: tempURL)
-            DispatchQueue.main.async { self.exportURL = tempURL }
+    /// Copies a file into tmp so the share sheet has a stable, readable copy
+    /// (originals may be unreadable to other processes or on protected paths).
+    ///
+    /// Streams in 256 KB chunks instead of `contents(atPath:)`: a cache file can
+    /// be hundreds of megabytes, and loading it into RAM on the way to disk is
+    /// how you get killed for memory pressure.
+    /// Blocking — call off the main thread.
+    func stageForSharing(_ item: SosliFileItem) -> URL {
+        let fm = FileManager.default
+        let dest = fm.temporaryDirectory.appendingPathComponent(item.name)
+
+        // A directory cannot be shared as a file; fall back to the path itself.
+        guard !item.isDirectory else { return URL(fileURLWithPath: item.path) }
+
+        let src = open(item.path, O_RDONLY | O_CLOEXEC)
+        guard src >= 0 else {
+            // Unreadable: hand the path over and let the receiver decide.
+            return URL(fileURLWithPath: item.path)
         }
+        defer { close(src) }
+
+        try? fm.removeItem(at: dest)
+        guard fm.createFile(atPath: dest.path, contents: nil),
+              let out = try? FileHandle(forWritingTo: dest) else {
+            return URL(fileURLWithPath: item.path)
+        }
+        defer { try? out.close() }
+
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        while true {
+            let n = read(src, &buffer, buffer.count)
+            if n < 0 { break }          // read error: keep what we already wrote
+            if n == 0 { break }         // EOF
+            out.write(Data(bytes: buffer, count: n))
+        }
+        return dest
+    }
+
+    func prepareExport(for item: SosliFileItem) {
+        // Kept for compatibility, but never load into memory: stage instead.
+        let url = stageForSharing(item)
+        DispatchQueue.main.async { self.exportURL = url }
     }
 
     /// Copies any file into the app sandbox's Documents directory.
@@ -985,42 +1118,51 @@ class SosliEngine: ObservableObject {
     /// database whose newest rows still live in the journal.
     @discardableResult
     func downloadToDocuments(for item: SosliFileItem) -> Bool {
+        downloadAsync(item) { _ in }
+        return true
+    }
+
+    /// Background download. Copying a multi-hundred-megabyte cache file on the
+    /// main thread is what made the UI hitch; this never blocks the caller.
+    func downloadAsync(_ item: SosliFileItem, completion: @escaping (Bool) -> Void) {
         let ext = (item.name as NSString).pathExtension.lowercased()
         // Listing no longer sniffs magic, so a DB without an extension must be
         // recognised here — otherwise its WAL would be left behind.
-        let detected = item.isDirectory ? FileMagicType.data
-            : (item.magic != .data ? item.magic : FileMagic.detect(path: item.path))
-        let looksSQLite = ["db", "sqlite", "sqlite3", "db3"].contains(ext) || detected.isSQLite
-        if !item.isDirectory, looksSQLite, !SosliEngine.sqliteSidecars(for: item.path).isEmpty {
-            // Bundling is a background job; the UI call site is fire-and-forget.
-            exportSQLiteBundle(for: item) { _ in }
-            return true
-        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let detected = item.isDirectory ? FileMagicType.data
+                : (item.magic != .data ? item.magic : FileMagic.detect(path: item.path))
+            let looksSQLite = ["db", "sqlite", "sqlite3", "db3"].contains(ext) || detected.isSQLite
+            if !item.isDirectory, looksSQLite, !SosliEngine.sqliteSidecars(for: item.path).isEmpty {
+                self.exportSQLiteBundle(for: item) { url in completion(url != nil) }
+                return
+            }
 
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        var dest = docs.appendingPathComponent(item.name)
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            var dest = docs.appendingPathComponent(item.name)
 
-        // Collision: append " 1", " 2", ... before the extension
-        if FileManager.default.fileExists(atPath: dest.path) {
-            let base = (item.name as NSString).deletingPathExtension
-            let ext  = (item.name as NSString).pathExtension
-            var i = 1
-            repeat {
-                let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
-                dest = docs.appendingPathComponent(base + suffix)
-                i += 1
-            } while FileManager.default.fileExists(atPath: dest.path)
-        }
+            // Collision: append " 1", " 2", ... before the extension
+            if fm.fileExists(atPath: dest.path) {
+                let base = (item.name as NSString).deletingPathExtension
+                let ext  = (item.name as NSString).pathExtension
+                var i = 1
+                repeat {
+                    let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
+                    dest = docs.appendingPathComponent(base + suffix)
+                    i += 1
+                } while fm.fileExists(atPath: dest.path)
+            }
 
-        do {
-            try FileManager.default.copyItem(atPath: item.path, toPath: dest.path)
-            let msg = "\n[Download] \(item.name) -> Documents/(\(dest.lastPathComponent))"
-            DispatchQueue.main.async { self.log.append(msg) }
-            return true
-        } catch {
-            let msg = "\n[Download] FAILED \(item.name): \(error.localizedDescription)"
-            DispatchQueue.main.async { self.log.append(msg) }
-            return false
+            do {
+                try fm.copyItem(atPath: item.path, toPath: dest.path)
+                let msg = "\n[Download] \(item.name) -> Documents/(\(dest.lastPathComponent))"
+                DispatchQueue.main.async { self.log.append(msg) }
+                completion(true)
+            } catch {
+                let msg = "\n[Download] FAILED \(item.name): \(error.localizedDescription)"
+                DispatchQueue.main.async { self.log.append(msg) }
+                completion(false)
+            }
         }
     }
 
@@ -1037,31 +1179,39 @@ class SosliEngine: ObservableObject {
 
     /// Pastes the clipboard into `destinationDir`. Works for files and
     /// directories (recursive). Resolves name collisions automatically.
-    func paste(into destinationDir: String) -> Bool {
-        guard let src = clipboardPath else { return false }
-        let name = (src as NSString).lastPathComponent
-        var dest = destinationDir + "/" + name
+    /// The copy itself runs off-main; `completion` fires on main.
+    func paste(into destinationDir: String, completion: ((Bool) -> Void)? = nil) {
+        guard let src = clipboardPath else { completion?(false); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            let name = (src as NSString).lastPathComponent
+            var dest = destinationDir + "/" + name
 
-        if FileManager.default.fileExists(atPath: dest) {
-            let base = (name as NSString).deletingPathExtension
-            let ext  = (name as NSString).pathExtension
-            var i = 1
-            repeat {
-                let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
-                dest = destinationDir + "/" + base + suffix
-                i += 1
-            } while FileManager.default.fileExists(atPath: dest)
-        }
+            if fm.fileExists(atPath: dest) {
+                let base = (name as NSString).deletingPathExtension
+                let ext  = (name as NSString).pathExtension
+                var i = 1
+                repeat {
+                    let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
+                    dest = destinationDir + "/" + base + suffix
+                    i += 1
+                } while fm.fileExists(atPath: dest)
+            }
 
-        do {
-            try FileManager.default.copyItem(atPath: src, toPath: dest)
-            let msg = "\n[Paste] \(name) -> \(dest)"
-            DispatchQueue.main.async { self.log.append(msg) }
-            return true
-        } catch {
-            let msg = "\n[Paste] FAILED \(name): \(error.localizedDescription)"
-            DispatchQueue.main.async { self.log.append(msg) }
-            return false
+            do {
+                try fm.copyItem(atPath: src, toPath: dest)
+                let msg = "\n[Paste] \(name) -> \(dest)"
+                DispatchQueue.main.async {
+                    self.log.append(msg)
+                    completion?(true)
+                }
+            } catch {
+                let msg = "\n[Paste] FAILED \(name): \(error.localizedDescription)"
+                DispatchQueue.main.async {
+                    self.log.append(msg)
+                    completion?(false)
+                }
+            }
         }
     }
 

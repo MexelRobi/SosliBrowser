@@ -304,9 +304,12 @@ final class SosliScanner {
                     // No magic sniffing here: a bare census can match 20k
                     // entries, and one `open` per match would dominate the walk.
                     // The UI sniffs only what it actually renders.
-                    // Access is probed for matches only — three access() calls
-                    // per hit, not per visited entry.
-                    let access = SosliAccess.probe(path: full)
+                    // Access is probed for matches only, and with the same
+                    // authoritative probe the browser uses, so a hit's badge
+                    // matches what its Info sheet will say.
+                    let access: SosliAccess = statOK
+                        ? SosliAccess.probe(path: full, knownExists: true)
+                        : .none
                     let item = SosliFileItem(
                         name: name, path: full, kind: kind, size: size,
                         modified: modified, changed: changed,

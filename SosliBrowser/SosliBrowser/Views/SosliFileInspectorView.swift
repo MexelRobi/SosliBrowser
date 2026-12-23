@@ -141,7 +141,7 @@ struct SosliFileInspectorView: View {
         DispatchQueue.global(qos: .userInitiated).async {
             let detected = FileMagic.detect(path: path)
             let built = Self.build(path: path, magic: detected)
-            let resolvedItem = SosliEngine.makeItem(at: path, engine: nil)
+            let resolvedItem = SosliEngine.makeItem(at: path)
 
             DispatchQueue.main.async {
                 self.item = resolvedItem

@@ -16,6 +16,7 @@ struct SosliFileInfoView: View {
     @State private var groupLabel = ""
     @State private var creationStr = ""
     @State private var modifiedStr = ""
+    @State private var loading = true
     @State private var isSymlink = false
     @State private var symlinkTarget = ""
     @State private var readable = false
@@ -160,52 +161,93 @@ struct SosliFileInfoView: View {
     /// Reads everything from `lstat` rather than FileManager: on escaped paths
     /// `attributesOfItem` returns nil for entries we can still stat, which made
     /// the sheet show a wall of dashes for perfectly readable files.
+    ///
+    /// The work runs off-main: resolving names via getpwuid/getgrgid and probing
+    /// access can stall on a locked path, and doing it in `onAppear` blocked the
+    /// sheet's presentation animation.
     private func loadMetadata() {
+        let path = item.path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let meta = Self.collect(path: path)
+
+            DispatchQueue.main.async {
+                posixPerms = meta.posixPerms
+                symbolicPerms = meta.symbolicPerms
+                ownerLabel = meta.ownerLabel
+                groupLabel = meta.groupLabel
+                creationStr = meta.creationStr
+                modifiedStr = meta.modifiedStr
+                isSymlink = meta.isSymlink
+                symlinkTarget = meta.symlinkTarget
+                readable = meta.readable
+                writable = meta.writable
+                executable = meta.executable
+                loading = false
+            }
+        }
+    }
+
+    private struct Metadata {
+        var posixPerms = ""
+        var symbolicPerms = ""
+        var ownerLabel = ""
+        var groupLabel = ""
+        var creationStr = ""
+        var modifiedStr = ""
+        var isSymlink = false
+        var symlinkTarget = ""
+        var readable = false
+        var writable = false
+        var executable = false
+    }
+
+    private static func collect(path: String) -> Metadata {
+        var meta = Metadata()
         var st: stat = stat()
-        let ok = Darwin.lstat(item.path, &st) == 0
+        let ok = Darwin.lstat(path, &st) == 0
 
         if ok {
             let mode = st.st_mode
-            posixPerms = String(mode & 0o7777, radix: 8)
-            symbolicPerms = SosliAccess.symbolicMode(mode)
+            meta.posixPerms = String(mode & 0o7777, radix: 8)
+            meta.symbolicPerms = SosliAccess.symbolicMode(mode)
 
-            ownerLabel = "\(st.st_uid)\(Self.name(forUID: st.st_uid).map { " (\($0))" } ?? "")"
-            groupLabel = "\(st.st_gid)\(Self.name(forGID: st.st_gid).map { " (\($0))" } ?? "")"
+            meta.ownerLabel = "\(st.st_uid)\(Self.name(forUID: st.st_uid).map { " (\($0))" } ?? "")"
+            meta.groupLabel = "\(st.st_gid)\(Self.name(forGID: st.st_gid).map { " (\($0))" } ?? "")"
 
             let fmt = DateFormatter()
             fmt.locale = Locale(identifier: "en_US_POSIX")
             fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
             let modDate = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-            modifiedStr = fmt.string(from: modDate)
+            meta.modifiedStr = fmt.string(from: modDate)
             let chgDate = Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec))
             // iOS rarely keeps a real birthtime; st_birthtimespec is the honest
             // source when the filesystem has one.
             let birth = st.st_birthtimespec.tv_sec > 0
                 ? Date(timeIntervalSince1970: TimeInterval(st.st_birthtimespec.tv_sec))
                 : nil
-            creationStr = birth.map { fmt.string(from: $0) } ?? "— (ctime \(fmt.string(from: chgDate)))"
+            meta.creationStr = birth.map { fmt.string(from: $0) }
+                ?? "— (ctime \(fmt.string(from: chgDate)))"
 
             if (mode & S_IFMT) == S_IFLNK {
-                isSymlink = true
+                meta.isSymlink = true
                 var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
-                symlinkTarget = readlink(item.path, &buf, buf.count - 1) > 0
+                meta.symlinkTarget = readlink(path, &buf, buf.count - 1) > 0
                     ? String(cString: buf) : "—"
             }
         } else {
-            posixPerms = ""
-            symbolicPerms = ""
-            ownerLabel = "— (lstat failed: errno \(errno))"
-            groupLabel = "—"
-            creationStr = "—"
-            modifiedStr = "—"
+            meta.ownerLabel = "— (lstat failed: errno \(errno))"
+            meta.groupLabel = "—"
+            meta.creationStr = "—"
+            meta.modifiedStr = "—"
         }
 
-        // Effective access, recomputed here so the sheet is always live even
-        // if the row was rendered minutes ago.
-        let live = SosliAccess.probe(path: item.path)
-        readable = live.canRead
-        writable = live.canWrite
-        executable = live.canExecute
+        // Effective access, recomputed so the sheet is always live even if the
+        // row was rendered minutes ago.
+        let live = SosliAccess.probe(path: path)
+        meta.readable = live.canRead
+        meta.writable = live.canWrite
+        meta.executable = live.canExecute
+        return meta
     }
 
     private static func name(forUID uid: uid_t) -> String? {

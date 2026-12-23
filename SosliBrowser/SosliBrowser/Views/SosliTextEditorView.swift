@@ -31,6 +31,8 @@ struct SosliTextEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            modeBar
+
             if let status {
                 Text(status)
                     .font(.system(size: 9, design: .monospaced))
@@ -67,15 +69,11 @@ struct SosliTextEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if isBinaryPlist {
-                    Picker("", selection: $mode) {
-                        ForEach(EditModeKind.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
                 Button(action: downloadCopy) {
-                    Image(systemName: "arrow.down.circle").foregroundColor(.white)
+                    Image(systemName: showSaving ? "hourglass" : "arrow.down.circle")
+                        .foregroundColor(showSaving ? .gray : .white)
                 }
+                .disabled(showSaving)
                 Button(action: save) {
                     Text("SAVE")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
@@ -85,6 +83,41 @@ struct SosliTextEditorView: View {
             }
         }
         .onAppear(perform: load)
+    }
+
+    /// Mode switch as a full-width row instead of a segmented control squeezed
+    /// into the navigation bar next to SAVE. Two large tap targets, always
+    /// visible, with the active mode underlined.
+    @ViewBuilder
+    private var modeBar: some View {
+        if isBinaryPlist {
+            HStack(spacing: 0) {
+                ForEach(EditModeKind.allCases) { kind in
+                    Button(action: {
+                        guard mode != kind else { return }
+                        mode = kind
+                    }) {
+                        VStack(spacing: 5) {
+                            Text(kind.rawValue)
+                                .font(.system(size: 11,
+                                              weight: mode == kind ? .semibold : .light,
+                                              design: .monospaced))
+                                .tracking(2)
+                                .foregroundColor(mode == kind ? .white : .white.opacity(0.4))
+                            Rectangle()
+                                .fill(mode == kind ? Color.white : Color.clear)
+                                .frame(height: 1.5)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .background(Color(red: 0.04, green: 0.04, blue: 0.06))
+            Divider().background(Color.white.opacity(0.08))
+        }
     }
 
     // MARK: - Load

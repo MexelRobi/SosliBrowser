@@ -187,6 +187,13 @@ struct SosliSubBrowserView: View {
     @State private var showRename = false
     @State private var selectedItem: SosliFileItem?
     @State private var internalLoading = false
+    /// Guards against fetching twice: `onAppear` and `onChange(of: currentPath)`
+    /// both fire for the same initial path, and each fetch is a full listing.
+    @State private var didLoad = false
+    /// Cached result of filteredItems. A reference box, not @State: writing
+    /// state while computing `body` would schedule an update from inside a
+    /// render. The cache is a pure memo, so it needs no redraw.
+    private let listCache = ListCache()
     @State private var showPathBar = false
     @State private var pathInput = ""
     @State private var showScan = false
@@ -197,24 +204,35 @@ struct SosliSubBrowserView: View {
     /// Quick-access destinations from the spec — the three places that matter
     /// most during a triage pass over a device.
     private static let quickBookmarks: [(title: String, path: String)] = [
-        ("SMS",     "/var/mobile/Library/SMS/"),
+        ("SMS",     "/private/var/mobile/Library/SMS/"),
         ("AppGroup", "/var/mobile/Containers/Shared/AppGroup/"),
         ("Caches",  "/var/mobile/Library/Caches/"),
     ]
 
+    /// Filtered + sorted rows, recomputed only when an input actually changes.
+    ///
+    /// Sorting is O(n log n) with string comparisons, and SwiftUI evaluates
+    /// `body` far more often than the data changes (every keystroke elsewhere,
+    /// every scroll tick that touches state). Caching on a key of the inputs
+    /// keeps a 5000-entry folder cheap to re-render.
     private var filteredItems: [SosliFileItem] {
+        let key = "\(items.count)|\(searchText)|\(engine.showHiddenFiles)|\(engine.sortMode.rawValue)|\(items.first?.path ?? "")"
+        if let cached = listCache.get(key) { return cached }
+
         var list = items
         if !engine.showHiddenFiles {
             list = list.filter { !$0.name.hasPrefix(".") }
         }
         if !searchText.isEmpty {
+            let needle = searchText.lowercased()
             list = list.filter { item in
                 item.name.localizedCaseInsensitiveContains(searchText)
-                || (SosliScanner.globMatch(pattern: searchText.lowercased(), name: item.name.lowercased()))
+                || SosliScanner.globMatch(pattern: needle, name: item.name.lowercased())
             }
         }
-        // Folder view: directories always on top, then the chosen ordering.
-        return engine.sortMode.sort(list)
+        let sorted = engine.sortMode.sort(list)
+        listCache.set(key, sorted)
+        return sorted
     }
 
     var body: some View {
@@ -291,7 +309,11 @@ struct SosliSubBrowserView: View {
                     } label: { Label("Quick Bookmarks", systemImage: "bookmark.square") }
                     Divider()
                     if engine.clipboardPath != nil {
-                        Button(action: { if engine.paste(into: currentPath) { reload() } }) {
+                        Button(action: {
+                            engine.paste(into: currentPath) { ok in
+                                if ok { reload() }
+                            }
+                        }) {
                             Label("Paste", systemImage: "doc.on.clipboard")
                         }
                         Divider()
@@ -315,8 +337,21 @@ struct SosliSubBrowserView: View {
         .sheet(item: $shareBox) { box in
             SosliShareSheet(url: box.url)
         }
-        .onAppear { reload() }
-        .onChange(of: currentPath) { _, _ in pathInput = currentPath; reload() }
+        .onAppear {
+            // Listing is deferred by one runloop turn: firing it synchronously
+            // in onAppear makes fetchDirectory compete with the push animation
+            // for the main thread, which is the visible hitch when opening a
+            // folder. `didLoad` also prevents the onChange below from issuing a
+            // second identical fetch immediately afterwards.
+            guard !didLoad else { return }
+            didLoad = true
+            reload()
+        }
+        .onChange(of: currentPath) { oldValue, newValue in
+            guard oldValue != newValue else { return }
+            pathInput = newValue
+            reload()
+        }
         .alert(Text("New Directory"), isPresented: $showCreateDir) {
             TextField("Directory Name", text: $inputName)
             Button("Cancel", role: .cancel) { inputName = "" }
@@ -508,17 +543,28 @@ struct SosliSubBrowserView: View {
 
     func reload() {
         internalLoading = true
-        engine.fetchDirectory(at: currentPath) { sortedItems in
-            self.items = sortedItems
-            self.internalLoading = false
+        let path = currentPath
+        // One runloop turn of slack so the UI can finish its transition before
+        // the (background) fetch starts hammering the filesystem.
+        DispatchQueue.main.async {
+            engine.fetchDirectory(at: path) { sortedItems in
+                // Ignore a result that arrived after the user already navigated
+                // away — otherwise a slow folder overwrites a fast one.
+                guard self.currentPath == path else { return }
+                self.items = sortedItems
+                self.internalLoading = false
+            }
         }
     }
 
     private func reloadAsync() async {
+        let path = currentPath
         await withCheckedContinuation { continuation in
-            engine.fetchDirectory(at: currentPath) { sortedItems in
-                self.items = sortedItems
-                self.internalLoading = false
+            engine.fetchDirectory(at: path) { sortedItems in
+                if self.currentPath == path {
+                    self.items = sortedItems
+                    self.internalLoading = false
+                }
                 continuation.resume()
             }
         }
@@ -532,8 +578,16 @@ struct SosliBrowserRow: View {
     @State private var showInfo = false
     @State private var shareBox: SosliShareBox?
     @State private var zipBusy = false
+    @State private var exporting = false
+    /// Access shown for this row. Starts as the listing-time value, then gets
+    /// replaced by a fresh authoritative probe in `onAppear` — the same call the
+    /// Info sheet makes. Without that refresh a row could keep a stale badge
+    /// (e.g. after a chmod) and disagree with the sheet opened from it.
+    @State private var liveAccess: SosliAccess?
     /// Sniffed on appear, not during listing — one header read per visible row.
     @State private var magic: FileMagicType?
+
+    private var shownAccess: SosliAccess { liveAccess ?? item.access }
 
     /// True when a tap opens the folder browser rather than a file viewer.
     private var navigable: Bool { folderDestination != nil }
@@ -573,7 +627,10 @@ struct SosliBrowserRow: View {
                 }
             }
         }
-        .onAppear(perform: sniffIfNeeded)
+        .onAppear {
+            sniffIfNeeded()
+            refreshAccess()
+        }
         .contextMenu {
             Button(action: { showInfo = true }) { HStack { Text("Info"); Image(systemName: "info.circle") } }
             Button(action: onRenameTriggered) { HStack { Text("Rename"); Image(systemName: "pencil") } }
@@ -590,9 +647,17 @@ struct SosliBrowserRow: View {
                     HStack { Text("Export Folder as ZIP"); Image(systemName: "archivebox") }
                 }
             } else {
-                ShareLink(item: Self.shareURL(for: item)) {
-                    HStack { Text("Export / Share"); Image(systemName: "square.and.arrow.up") }
+                // Not a ShareLink: constructing one calls shareURL(for:) during
+                // body evaluation, which copied the whole file on the main
+                // thread on every render. Export now runs on demand, in the
+                // background, and shows the normal share sheet when ready.
+                Button(action: prepareShare) {
+                    HStack {
+                        Text(exporting ? "Preparing…" : "Export / Share")
+                        Image(systemName: exporting ? "hourglass" : "square.and.arrow.up")
+                    }
                 }
+                .disabled(exporting)
                 Button(action: { _ = engine.downloadToDocuments(for: item) }) {
                     HStack {
                         Text(SosliEngine.sqliteSidecars(for: item.path).isEmpty
@@ -673,7 +738,7 @@ struct SosliBrowserRow: View {
     /// green = writable, grey = read-only, orange = nothing at all.
     private var permissionBadge: some View {
         VStack(alignment: .trailing, spacing: 1) {
-            Text(item.permissionBadge)
+            Text(shownAccess.badge)
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
                 .foregroundColor(badgeTint)
             if !item.octalMode.isEmpty {
@@ -687,9 +752,9 @@ struct SosliBrowserRow: View {
     }
 
     private var badgeTint: Color {
-        if item.isLocked || item.access == .none { return .orange }
-        if item.access == .unknown { return .gray }
-        return item.access.isWritable ? .green : .gray
+        if item.isLocked || shownAccess == .none { return .orange }
+        if shownAccess == .unknown { return .gray }
+        return shownAccess.isWritable ? .green : .gray
     }
 
     /// Metadata line using the type sniffed for this row (listing leaves the
@@ -711,6 +776,19 @@ struct SosliBrowserRow: View {
         return SosliSubBrowserView.resolveSymlink(item.path) ?? item.path
     }
 
+    /// Re-probes effective access off-main, with the exact call the Info sheet
+    /// uses. Cheap (three syscalls) and keeps the row honest if the file's
+    /// permissions changed since the folder was listed.
+    private func refreshAccess() {
+        let path = item.path
+        DispatchQueue.global(qos: .utility).async {
+            let probed = SosliAccess.probe(path: path)
+            DispatchQueue.main.async {
+                if probed != item.access { liveAccess = probed }
+            }
+        }
+    }
+
     private func sniffIfNeeded() {
         guard magic == nil, !item.isDirectory, !item.isSymlink, !item.isLocked else { return }
         let path = item.path
@@ -730,18 +808,18 @@ struct SosliBrowserRow: View {
         }
     }
 
-    /// Copies the file into tmp so it can be shared (originals may be
-    /// unreadable to share-sheet receivers or live on protected paths).
-    private static func shareURL(for item: SosliFileItem) -> URL {
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(item.name)
-        try? FileManager.default.removeItem(at: tmp)
-        if let data = FileManager.default.contents(atPath: item.path) {
-            try? data.write(to: tmp, options: .atomic)
-            return tmp
+    /// Streams the file into tmp on a background queue, then shows the share
+    /// sheet. Runs only when the user asks for it — never during rendering.
+    private func prepareShare() {
+        exporting = true
+        let item = self.item
+        DispatchQueue.global(qos: .userInitiated).async {
+            let url = engine.stageForSharing(item)
+            DispatchQueue.main.async {
+                exporting = false
+                shareBox = SosliShareBox(url)
+            }
         }
-        // Fallback: share the path itself (works for readable files)
-        return URL(fileURLWithPath: item.path)
     }
 }
 
