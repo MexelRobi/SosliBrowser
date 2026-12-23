@@ -380,13 +380,16 @@ class SosliEngine: ObservableObject {
             isLocked: locked, magic: .data, linkTarget: linkTarget)
     }
 
-    /// Directory entries that can actually be descended into (folders and
-    /// directory symlinks), for navigation.
-    static func isNavigable(_ item: SosliFileItem) -> Bool {
-        if item.isDirectory { return true }
-        guard item.isSymlink else { return false }
+    /// Folder-aware destination for an entry. nil = not a folder at all.
+    /// Both the browser row and the scan sheet route through here, so the
+    /// "is it a folder?" decision and the navigation target cannot diverge.
+    static func folderDestination(for item: SosliFileItem) -> String? {
+        if item.isDirectory { return item.path }
+        guard item.isSymlink else { return nil }
         var target: stat = stat()
-        return fstatat(AT_FDCWD, item.path, &target, 0) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+        guard fstatat(AT_FDCWD, item.path, &target, 0) == 0,
+              (target.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return SosliSubBrowserView.resolveSymlink(item.path) ?? item.path
     }
 
     // MARK: - Recursive scan (find-equivalent)

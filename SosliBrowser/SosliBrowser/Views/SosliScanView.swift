@@ -342,8 +342,11 @@ struct SosliScanView: View {
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(shown) { item in
                 Button {
-                    if SosliEngine.isNavigable(item) { onOpen(item.path); dismiss() }
-                    else { previewItem = item }
+                    if let destination = SosliEngine.folderDestination(for: item) {
+                        onOpen(destination); dismiss()
+                    } else {
+                        previewItem = item
+                    }
                 } label: {
                     scanRow(item)
                 }

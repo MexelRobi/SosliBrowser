@@ -389,18 +389,22 @@ struct SosliSubBrowserView: View {
     }
 
     /// Resolves a symlink chain with a hop cap and an explicit cycle check.
-    /// Returns nil for loops or over-long chains.
+    /// Returns the resolved path, or nil only for a genuine loop / over-long
+    /// chain. A dangling link resolves to its (missing) target — the browser
+    /// then shows an empty folder with an errno, which is the honest answer.
     static func resolveSymlink(_ path: String, maxHops: Int = 16) -> String? {
         var current = path
         var seen = Set<String>()
         for _ in 0..<maxHops {
             guard seen.insert(current).inserted else { return nil }
             var st: stat = stat()
+            // lstat failing means the entry vanished or is unreadable: use the
+            // path as-is instead of pretending the link is circular.
             guard Darwin.lstat(current, &st) == 0 else { return current }
             guard (st.st_mode & S_IFMT) == S_IFLNK else { return current }
             var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
             let n = readlink(current, &buf, buf.count - 1)
-            guard n > 0 else { return nil }
+            guard n > 0 else { return current }
             let target = String(cString: buf)
             current = target.hasPrefix("/")
                 ? target
@@ -530,7 +534,8 @@ struct SosliBrowserRow: View {
     /// Sniffed on appear, not during listing — one header read per visible row.
     @State private var magic: FileMagicType?
 
-    private var navigable: Bool { SosliEngine.isNavigable(item) }
+    /// True when a tap opens the folder browser rather than a file viewer.
+    private var navigable: Bool { folderDestination != nil }
 
     private var resolvedMagic: FileMagicType {
         if let magic { return magic }
@@ -554,11 +559,12 @@ struct SosliBrowserRow: View {
 
     var body: some View {
         Group {
-            if navigable {
-                Button(action: openLinkAware) {
+            if let destination = folderDestination {
+                // Plain NavigationLink: a Button + navigationDestination(item:)
+                // does not fire reliably inside List rows.
+                NavigationLink(destination: SosliSubBrowserView(engine: engine, currentPath: destination)) {
                     content
                 }
-                .buttonStyle(.plain)
             } else {
                 NavigationLink(destination: FileViewerRouter.destination(
                     engine: engine, path: item.path, knownMagic: resolvedMagic == .data ? nil : resolvedMagic)) {
@@ -567,9 +573,6 @@ struct SosliBrowserRow: View {
             }
         }
         .onAppear(perform: sniffIfNeeded)
-        .navigationDestination(item: $pushTarget) { target in
-            SosliSubBrowserView(engine: engine, currentPath: target)
-        }
         .contextMenu {
             Button(action: { showInfo = true }) { HStack { Text("Info"); Image(systemName: "info.circle") } }
             Button(action: onRenameTriggered) { HStack { Text("Rename"); Image(systemName: "pencil") } }
@@ -672,21 +675,19 @@ struct SosliBrowserRow: View {
     /// model's own value as `.data` on purpose — no head reads in the walk).
     private var detailLine: String { item.detailLine(magic: resolvedMagic) }
 
-    /// Navigates into a folder. For a symlink the target is resolved first
-    /// (`realpath` semantics, hop-limited) so the browser shows the real
-    /// destination instead of a path that can loop back on itself.
-    @State private var pushTarget: String?
-
-    private func openLinkAware() {
-        if item.isSymlink {
-            guard let resolved = SosliSubBrowserView.resolveSymlink(item.path) else {
-                // Circular or over-long chain: refuse instead of hanging.
-                return
-            }
-            pushTarget = resolved
-        } else {
-            pushTarget = item.path
-        }
+    /// Where a tap on a folder row should land. nil = not a folder at all.
+    /// Resolution happens once, here, so the "is this a folder?" decision and
+    /// the destination can never disagree (the old bug: a symlink counted as
+    /// navigable but the tap fell through to the file viewer).
+    private var folderDestination: String? {
+        if item.isDirectory { return item.path }
+        guard item.isSymlink else { return nil }
+        var target: stat = stat()
+        guard fstatat(AT_FDCWD, item.path, &target, 0) == 0,
+              (target.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        // Real target when it resolves; the link path itself on a cycle, where
+        // the browser shows the loop instead of silently refusing the tap.
+        return SosliSubBrowserView.resolveSymlink(item.path) ?? item.path
     }
 
     private func sniffIfNeeded() {
