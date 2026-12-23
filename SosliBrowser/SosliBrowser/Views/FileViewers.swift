@@ -4,25 +4,62 @@ import SQLite3
 
 // MARK: - Section 3 (BREAK SANDBOX / LAUNCH BROWSER) — File viewers
 //
-// Router picks the right viewer by extension. Falls back to the text editor.
+// Router picks the right viewer from magic bytes first, extension second.
+// iOS caches are full of extensionless files, so the extension alone used to
+// send a PNG into the text editor.
 
 enum FileViewerRouter {
     static func destination(engine: SosliEngine, path: String) -> AnyView {
+        destination(engine: engine, path: path, knownMagic: nil)
+    }
+
+    /// `knownMagic` lets a row pass the type it already sniffed, avoiding a
+    /// second header read when the user taps it.
+    static func destination(engine: SosliEngine, path: String,
+                            knownMagic: FileMagicType?) -> AnyView {
+        let magic = knownMagic ?? FileMagic.detect(path: path)
         let ext = (path as NSString).pathExtension.lowercased()
+
+        // Magic wins whenever it is conclusive.
+        switch magic {
+        case .sqlite:
+            return AnyView(SosliSQLiteViewer(path: path))
+        case .bplist, .xmlPlist:
+            return AnyView(SosliFileInspectorView(engine: engine, path: path))
+        case .jpeg, .png, .heic, .avif, .gif:
+            return AnyView(PngEditorView(engine: engine, path: path))
+        case .zip, .gzip:
+            return AnyView(SosliFileInspectorView(engine: engine, path: path))
+        case .machO, .elf, .pdf, .data:
+            break   // fall through to the extension rules
+        case .text:
+            // Straight text unless a media extension claims otherwise.
+            if !nameMatchesExtensionlessMedia(path) {
+                return AnyView(SosliFileInspectorView(engine: engine, path: path))
+            }
+        case .empty:
+            return AnyView(SosliFileInspectorView(engine: engine, path: path))
+        }
+
         switch ext {
         case "png", "jpg", "jpeg", "gif", "heic", "webp", "bmp", "tiff", "ico":
             return AnyView(PngEditorView(engine: engine, path: path))
         case "mp4", "mov", "m4v", "avi", "mkv", "mp3", "m4a", "wav", "aac", "flac", "ogg":
             return AnyView(SosliMediaViewer(path: path))
-        case "sqlite", "db", "sqlite3":
+        case "sqlite", "db", "sqlite3", "db3":
             return AnyView(SosliSQLiteViewer(path: path))
         case "hex", "bin", "dylib", "a", "o", "so", "dat":
             return AnyView(SosliHexViewer(path: path))
         case "cpbitmap", "cpb":
             return AnyView(CpbitmapEditorView(engine: engine, path: path))
         default:
-            return AnyView(SosliTextEditorView(engine: engine, filePath: path))
+            return AnyView(SosliFileInspectorView(engine: engine, path: path))
         }
+    }
+
+    private static func nameMatchesExtensionlessMedia(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return ["mp4", "mov", "m4v", "avi", "mkv", "mp3", "m4a", "wav", "aac", "flac", "ogg"].contains(ext)
     }
 }
 

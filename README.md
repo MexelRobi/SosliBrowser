@@ -35,7 +35,11 @@ Built for security research: finding bugs, documenting them, and reporting them 
 
 - **Modular exploit registry** — every primitive is a self-contained module that declares its own version range, target vectors and supported listing engines.
 - **Six listing backends** — `bad_query`, `pathleak`, `hotd0g`, `inode`, `fts`, `ftw`, selectable per browser session, with automatic fallback.
-- **Full file browser** — nested navigation, quick roots, bookmarks, global search, permission + size + date metadata, swipe actions.
+- **Full file browser** — nested navigation, quick roots, bookmarks, permission + size + date metadata, swipe actions.
+- **Forensic-grade listing** — every row carries POSIX type (file/directory/symlink/FIFO/socket/device), exact byte size, modification timestamp and a `[LOCKED]` marker when the sandbox refuses an entry. Sorting by date, size or name; direct path entry; one-tap quick bookmarks for `Library/SMS`, shared `AppGroup` containers and `Library/Caches`.
+- **Recursive scan (`find` equivalent)** — depth-limited or unlimited walk from any path, with substring / exact / glob / UUID name matching, exact or ranged byte-size filters and a "modified within X minutes" window. Locked subtrees are counted and skipped, symlink cycles are detected, and the walk is capped (400k entries / 45 s) so a careless scan cannot wedge the device. Falls back to the exploit-backed lister when `opendir` is refused.
+- **Magic-byte inspection** — extensionless caches are identified from their first bytes (`bplist`, SQLite, JPEG, PNG, HEIC/HEIF, ZIP, gzip, Mach-O, XML plist, text). Binary plists open deserialised as XML *and* JSON; unknown payloads get a hex/ASCII dump of the first 4 KB.
+- **Forensic export** — SQLite databases are exported together with their `-wal`/`-shm` sidecars in a single archive (the newest rows usually live in the journal), and any folder can be packed into a `.zip` — locked entries skipped, symlinks preserved as links, bytes stored uncompressed so the archive is byte-exact.
 - **Built-in editors and viewers** — text/plist editor with direct cfprefsd sync, hex viewer, SQLite viewer, media player, PNG editor with CoreImage filters, and a real `.cpbitmap` codec for lock-screen and wallpaper images.
 - **Cache cleaner** — scans `Library/Caches` and `tmp` across every discovered container and empties them on demand without touching `Documents` or `Library`.
 - **System interaction** — `NOTIFY ALL` to reload SpringBoard settings, and a respring trigger, both wired into the same escape context.

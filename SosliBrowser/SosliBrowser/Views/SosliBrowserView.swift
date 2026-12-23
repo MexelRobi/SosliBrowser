@@ -99,6 +99,7 @@ struct SosliBranchBrowserView: View {
     @State private var searchText = ""
     @State private var isSearchingGlobal = false
     @State private var globalResults: [SosliFileItem] = []
+    @State private var searchTask: DispatchWorkItem?
 
     private var filteredContainers: [String] {
         let base = engine.discoveredContainers.filter { $0.hasPrefix(currentPath) }
@@ -137,15 +138,40 @@ struct SosliBranchBrowserView: View {
         .listStyle(.insetGrouped).background(Color.black).scrollContentBackground(.hidden)
         .searchable(text: $searchText, prompt: "Search everywhere...")
         .onChange(of: searchText) { _, newValue in
-            if newValue.count > 2 {
-                isSearchingGlobal = true
-                engine.deepSearchFiles(query: newValue) { results in self.globalResults = results }
-            } else {
+            // Debounce: a recursive container walk must not restart on every
+            // keystroke. 450 ms is long enough to finish typing a fragment.
+            searchTask?.cancel()
+            if newValue.count <= 2 {
+                engine.cancelScan()
                 isSearchingGlobal = false
                 globalResults.removeAll()
+                return
             }
+            let task = DispatchWorkItem {
+                isSearchingGlobal = true
+                runGlobalSearch(query: newValue)
+            }
+            searchTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: task)
         }
         .navigationTitle((currentPath as NSString).lastPathComponent)
+    }
+
+    /// Recursive, escape-aware name search across every discovered container.
+    /// Each root gets its own bounded scan so one huge container cannot eat the
+    /// whole budget; results merge with path de-duplication.
+    private func runGlobalSearch(query: String) {
+        var scanQuery = SosliScanQuery()
+        scanQuery.text = query
+        scanQuery.nameMode = (UUID(uuidString: query) != nil || query.count >= 8) ? .uuid : .substring
+        scanQuery.wantFiles = true
+        scanQuery.wantDirectories = true
+        scanQuery.ignoreHidden = true
+        scanQuery.recursive = true
+        scanQuery.maxDepth = 6   // container roots are shallow; deep Media is noise
+        engine.scanAllContainers(query: scanQuery) { results in
+            self.globalResults = results
+        }
     }
 }
 struct SosliSubBrowserView: View {
@@ -161,85 +187,108 @@ struct SosliSubBrowserView: View {
     @State private var showRename = false
     @State private var selectedItem: SosliFileItem?
     @State private var internalLoading = false
+    @State private var showPathBar = false
+    @State private var pathInput = ""
+    @State private var showScan = false
+    @State private var zipProgress: Int?
+    @State private var shareBox: SosliShareBox?
+    @State private var alertMessage: String?
+
+    /// Quick-access destinations from the spec — the three places that matter
+    /// most during a triage pass over a device.
+    private static let quickBookmarks: [(title: String, path: String)] = [
+        ("SMS",     "/var/mobile/Library/SMS/"),
+        ("AppGroup", "/var/mobile/Containers/Shared/AppGroup/"),
+        ("Caches",  "/var/mobile/Library/Caches/"),
+    ]
 
     private var filteredItems: [SosliFileItem] {
         var list = items
         if !engine.showHiddenFiles {
             list = list.filter { !$0.name.hasPrefix(".") }
         }
-        if searchText.isEmpty { return list }
-        return list.filter { $0.name.lowercased().contains(searchText.lowercased()) }
+        if !searchText.isEmpty {
+            list = list.filter { item in
+                item.name.localizedCaseInsensitiveContains(searchText)
+                || (SosliScanner.globMatch(pattern: searchText.lowercased(), name: item.name.lowercased()))
+            }
+        }
+        // Folder view: directories always on top, then the chosen ordering.
+        return engine.sortMode.sort(list)
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            List(filteredItems) { item in
-                SosliBrowserRow(item: item, engine: engine, onRenameTriggered: {
-                    selectedItem = item; inputName = item.name; showRename = true
-                }, onDeleted: { reload() })
-                .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+            VStack(spacing: 0) {
+                if showPathBar { pathBar }
+                List(filteredItems) { item in
+                    SosliBrowserRow(item: item, engine: engine, onRenameTriggered: {
+                        selectedItem = item; inputName = item.name; showRename = true
+                    }, onDeleted: { reload() })
+                    .listRowBackground(Color(red: 0.05, green: 0.05, blue: 0.07))
+                }
+                .listStyle(.insetGrouped).background(Color.black).scrollContentBackground(.hidden)
+                .refreshable { await reloadAsync() }
             }
-            .listStyle(.insetGrouped).background(Color.black).scrollContentBackground(.hidden)
             if internalLoading { ProgressView().tint(.white).scaleEffect(1.5) }
-            if filteredItems.isEmpty && !internalLoading && !engine.lastListingDiagnostics.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.orange)
-                    Text("LISTING FAILED — NO ACCESS")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
-                    ForEach(engine.lastListingDiagnostics, id: \.self) { line in
-                        Text(line)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.gray)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 24)
-                    }
-                    Text("MANUAL ENGINES (SLOW)")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(2)
-                        .foregroundColor(.gray).padding(.top, 6)
-                    HStack(spacing: 10) {
-                        manualButton("INODE", engine: .inode)
-                        manualButton("FTS", engine: .fts)
-                        manualButton("FTW", engine: .ftw)
-                    }
-                    Button(action: { reload() }) {
-                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 8)
-                            .background(Capsule().stroke(Color.white.opacity(0.5)))
-                    }
-                }
-            } else if filteredItems.isEmpty && !internalLoading {
-                // Never a fully blank screen: opendir succeeded (errno 0) but
-                // nothing is inside — say so explicitly.
+            if let zipProgress {
                 VStack(spacing: 8) {
-                    Image(systemName: "folder").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.gray)
-                    Text("0 ENTRIES")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
-                        .foregroundColor(.white.opacity(0.6))
-                    if engine.lastListingErrno != 0 {
-                        Text("opendir errno: \(engine.lastListingErrno)")
-                            .font(.system(size: 9, design: .monospaced)).foregroundColor(.orange)
-                    }
-                    Button(action: { reload() }) {
-                        Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 8)
-                            .background(Capsule().stroke(Color.white.opacity(0.5)))
-                    }
+                    ProgressView().tint(.white)
+                    Text("PACKING ZIP — \(zipProgress) entries")
+                        .font(.system(size: 10, design: .monospaced)).foregroundColor(.white)
                 }
+                .padding(20)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.85)))
+            }
+            if filteredItems.isEmpty && !internalLoading && !engine.lastListingDiagnostics.isEmpty {
+                listingFailureOverlay
+            } else if filteredItems.isEmpty && !internalLoading {
+                emptyOverlay
             }
         }
         .navigationTitle(currentPath == "/" ? "Root" : (currentPath as NSString).lastPathComponent.prefix(16))
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "Search folder...")
+        .searchable(text: $searchText, prompt: "Filter folder...")
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button(action: { engine.toggleBookmark(for: currentPath) }) {
-                    Image(systemName: engine.bookmarks.contains(currentPath) ? "bookmark.fill" : "bookmark").foregroundColor(.white)
+                Button(action: { showScan = true }) {
+                    Image(systemName: "magnifyingglass.circle").foregroundColor(.white)
                 }
                 Menu {
+                    Section("SORT") {
+                        Picker("Sort", selection: $engine.sortMode) {
+                            ForEach(SosliSortMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    }
+                    Divider()
+                    Button(action: { withAnimation(.easeInOut(duration: 0.15)) {
+                        showPathBar.toggle()
+                        if showPathBar { pathInput = currentPath }
+                    } }) {
+                        Label(showPathBar ? "Hide Path Bar" : "Path Bar…", systemImage: "text.cursor")
+                    }
+                    Button(action: { engine.toggleBookmark(for: currentPath) }) {
+                        Label(engine.bookmarks.contains(currentPath) ? "Remove Bookmark" : "Bookmark This Folder",
+                              systemImage: engine.bookmarks.contains(currentPath) ? "bookmark.slash" : "bookmark")
+                    }
+                    Divider()
+                    Button(action: { showScan = true }) {
+                        Label("Quick Scan (recursive)", systemImage: "magnifyingglass.circle")
+                    }
+                    Divider()
                     Toggle(isOn: $engine.showHiddenFiles) {
                         Label(engine.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files", systemImage: "eye")
                     }
+                    Divider()
+                    Menu {
+                        ForEach(Self.quickBookmarks, id: \.path) { entry in
+                            Button(entry.title + " — " + entry.path) { currentPath = entry.path; reload() }
+                        }
+                    } label: { Label("Quick Bookmarks", systemImage: "bookmark.square") }
                     Divider()
                     if engine.clipboardPath != nil {
                         Button(action: { if engine.paste(into: currentPath) { reload() } }) {
@@ -250,10 +299,24 @@ struct SosliSubBrowserView: View {
                     Button(action: { showCreateDir = true }) { Label("New Directory", systemImage: "folder.badge.plus") }
                     Button(action: { showCreateFile = true }) { Label("New File", systemImage: "doc.badge.plus") }
                     Button(action: { showSymlink = true }) { Label("New Symlink", systemImage: "link.badge.plus") }
+                    Divider()
+                    Button(action: exportFolderAsZip) {
+                        Label("Export Folder as ZIP", systemImage: "archivebox")
+                    }
                 } label: { Image(systemName: "ellipsis.circle").foregroundColor(.white) }
             }
         }
+        .sheet(isPresented: $showScan) {
+            SosliScanView(engine: engine, startPath: currentPath) { newPath in
+                currentPath = newPath
+                reload()
+            }
+        }
+        .sheet(item: $shareBox) { box in
+            SosliShareSheet(url: box.url)
+        }
         .onAppear { reload() }
+        .onChange(of: currentPath) { _, _ in pathInput = currentPath; reload() }
         .alert(Text("New Directory"), isPresented: $showCreateDir) {
             TextField("Directory Name", text: $inputName)
             Button("Cancel", role: .cancel) { inputName = "" }
@@ -275,7 +338,140 @@ struct SosliSubBrowserView: View {
             Button("Cancel", role: .cancel) { inputName = "" }
             Button("Migrate") { guard let sel = selectedItem else { return }; if engine.renameItem(at: sel.path, to: inputName) { inputName = ""; reload() } }
         }
+        .alert(Text("Export"), isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+            Button("OK", role: .cancel) { alertMessage = nil }
+        } message: {
+            Text(alertMessage ?? "")
+        }
     }
+
+    // MARK: - Path bar
+
+    private var pathBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "chevron.right.square")
+                .font(.system(size: 11, weight: .ultraLight)).foregroundColor(.gray)
+            TextField("absolute path", text: $pathInput)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundColor(.white)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { openTypedPath() }
+            Button(action: openTypedPath) {
+                Text("GO").font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white))
+            }
+            Button(action: {
+                let parent = (currentPath as NSString).deletingLastPathComponent
+                if !parent.isEmpty, parent != currentPath { currentPath = parent }
+            }) {
+                Image(systemName: "arrow.up").font(.system(size: 11, weight: .medium)).foregroundColor(.white)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color(red: 0.04, green: 0.04, blue: 0.06))
+    }
+
+    private func openTypedPath() {
+        var target = pathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        if !target.hasPrefix("/") { target = currentPath + "/" + target }
+        while target.count > 1, target.hasSuffix("/") { target.removeLast() }
+        // Resolve a symlink chain before navigating so the title and parent
+        // buttons stay meaningful; cycles resolve to nil and are refused.
+        var st: stat = stat()
+        if Darwin.lstat(target, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+            if let resolved = SosliSubBrowserView.resolveSymlink(target) { target = resolved }
+        }
+        currentPath = target
+    }
+
+    /// Resolves a symlink chain with a hop cap and an explicit cycle check.
+    /// Returns nil for loops or over-long chains.
+    static func resolveSymlink(_ path: String, maxHops: Int = 16) -> String? {
+        var current = path
+        var seen = Set<String>()
+        for _ in 0..<maxHops {
+            guard seen.insert(current).inserted else { return nil }
+            var st: stat = stat()
+            guard Darwin.lstat(current, &st) == 0 else { return current }
+            guard (st.st_mode & S_IFMT) == S_IFLNK else { return current }
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let n = readlink(current, &buf, buf.count - 1)
+            guard n > 0 else { return nil }
+            let target = String(cString: buf)
+            current = target.hasPrefix("/")
+                ? target
+                : (current as NSString).deletingLastPathComponent + "/" + target
+            // Normalise ".." and duplicate slashes without touching the FS.
+            current = (current as NSString).standardizingPath
+        }
+        return nil
+    }
+
+    // MARK: - Overlays
+
+    private var listingFailureOverlay: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.orange)
+            Text("LISTING FAILED — NO ACCESS")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+            ForEach(engine.lastListingDiagnostics, id: \.self) { line in
+                Text(line)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.gray)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+            }
+            Text("MANUAL ENGINES (SLOW)")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(2)
+                .foregroundColor(.gray).padding(.top, 6)
+            HStack(spacing: 10) {
+                manualButton("INODE", engine: .inode)
+                manualButton("FTS", engine: .fts)
+                manualButton("FTW", engine: .ftw)
+            }
+            Button(action: { reload() }) {
+                Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                    .padding(.horizontal, 20).padding(.vertical, 8)
+                    .background(Capsule().stroke(Color.white.opacity(0.5)))
+            }
+        }
+    }
+
+    private var emptyOverlay: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "folder").font(.system(size: 28, weight: .ultraLight)).foregroundColor(.gray)
+            Text("0 ENTRIES")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1)
+                .foregroundColor(.white.opacity(0.6))
+            if engine.lastListingErrno != 0 {
+                Text("opendir errno: \(engine.lastListingErrno)")
+                    .font(.system(size: 9, design: .monospaced)).foregroundColor(.orange)
+            }
+            Button(action: { reload() }) {
+                Text("RETRY").font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1).foregroundColor(.white)
+                    .padding(.horizontal, 20).padding(.vertical, 8)
+                    .background(Capsule().stroke(Color.white.opacity(0.5)))
+            }
+        }
+    }
+
+    // MARK: - Export
+
+    private func exportFolderAsZip() {
+        zipProgress = 0
+        engine.exportDirectoryAsZip(at: currentPath, progress: { count in
+            DispatchQueue.main.async { zipProgress = count }
+        }) { url in
+            zipProgress = nil
+            guard let url else { alertMessage = "ZIP export failed — see the log."; return }
+            shareBox = SosliShareBox(url)
+        }
+    }
+
     /// Manual engine button in the failure overlay — runs one slow engine
     /// (inode/fts/ftw) on demand and reloads the list with its result.
     /// The generic engines don't need path ownership: when no exploit claims
@@ -304,9 +500,23 @@ struct SosliSubBrowserView: View {
         }
         .buttonStyle(.plain)
     }
+
     func reload() {
         internalLoading = true
-        engine.fetchDirectory(at: currentPath) { sortedItems in self.items = sortedItems; self.internalLoading = false }
+        engine.fetchDirectory(at: currentPath) { sortedItems in
+            self.items = sortedItems
+            self.internalLoading = false
+        }
+    }
+
+    private func reloadAsync() async {
+        await withCheckedContinuation { continuation in
+            engine.fetchDirectory(at: currentPath) { sortedItems in
+                self.items = sortedItems
+                self.internalLoading = false
+                continuation.resume()
+            }
+        }
     }
 }
 struct SosliBrowserRow: View {
@@ -315,54 +525,186 @@ struct SosliBrowserRow: View {
     var onRenameTriggered: () -> Void
     var onDeleted: () -> Void
     @State private var showInfo = false
+    @State private var shareBox: SosliShareBox?
+    @State private var zipBusy = false
+    /// Sniffed on appear, not during listing — one header read per visible row.
+    @State private var magic: FileMagicType?
+
+    private var navigable: Bool { SosliEngine.isNavigable(item) }
+
+    private var resolvedMagic: FileMagicType {
+        if let magic { return magic }
+        if item.isDirectory || item.isSymlink || item.isLocked { return .data }
+        return item.magic
+    }
+
+    private var iconName: String {
+        if item.isLocked { return "lock" }
+        if item.isSymlink { return "arrow.turn.up.right" }
+        if item.isDirectory { return "folder" }
+        let m = resolvedMagic
+        return m == .data ? item.kind.symbol : m.symbol
+    }
+
+    private var rowTint: Color {
+        if item.isLocked { return .orange.opacity(0.7) }
+        if item.isSymlink { return .cyan.opacity(0.8) }
+        return item.isDirectory ? .white : .white.opacity(0.75)
+    }
 
     var body: some View {
         Group {
-            if item.isDirectory {
-                NavigationLink(destination: SosliSubBrowserView(engine: engine, currentPath: item.path)) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "folder").font(.system(size: 14, weight: .ultraLight)).foregroundColor(.white)
-                        Text(item.name).font(.system(size: 14, weight: .light, design: .serif)).foregroundColor(.white)
-                        Spacer()
-                        Text(item.permissions).font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundColor(item.permissions == "RW" ? .red : .green)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.white.opacity(0.04)).cornerRadius(2)
-                    }.padding(.vertical, 4)
+            if navigable {
+                Button(action: openLinkAware) {
+                    content
                 }
+                .buttonStyle(.plain)
             } else {
-                NavigationLink(destination: FileViewerRouter.destination(engine: engine, path: item.path)) {
-                    HStack(spacing: 14) {
-                        Image(systemName: item.name.hasSuffix(".plist") ? "doc.badge.gearshape" : (item.name.hasSuffix(".sqlite") || item.name.hasSuffix(".db") ? "cylinder.split.1x2" : "doc"))
-                            .font(.system(size: 14, weight: .ultraLight)).foregroundColor(.gray)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.system(size: 14, weight: .light, design: .serif)).foregroundColor(.white.opacity(0.8))
-                            Text(item.size == 0 ? "size locked" : "\(item.size) b").font(.system(size: 9, design: .monospaced))
-                                .foregroundColor(item.size == 0 ? .orange.opacity(0.6) : .gray)
-                        }
-                        Spacer()
-                        Text(item.permissions).font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundColor(item.permissions == "RW" ? .red : .green)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.white.opacity(0.04)).cornerRadius(2)
-                    }.padding(.vertical, 4)
+                NavigationLink(destination: FileViewerRouter.destination(
+                    engine: engine, path: item.path, knownMagic: resolvedMagic == .data ? nil : resolvedMagic)) {
+                    content
                 }
             }
         }
+        .onAppear(perform: sniffIfNeeded)
+        .navigationDestination(item: $pushTarget) { target in
+            SosliSubBrowserView(engine: engine, currentPath: target)
+        }
         .contextMenu {
             Button(action: { showInfo = true }) { HStack { Text("Info"); Image(systemName: "info.circle") } }
-            Button(action: { onRenameTriggered() }) { HStack { Text("Rename"); Image(systemName: "pencil") } }
+            Button(action: onRenameTriggered) { HStack { Text("Rename"); Image(systemName: "pencil") } }
             Button(action: { engine.copyToClipboard(item) }) { HStack { Text("Copy"); Image(systemName: "doc.on.doc") } }
-            if !item.isDirectory {
+
+            if !navigable {
+                NavigationLink(destination: SosliTextEditorView(engine: engine, filePath: item.path)) {
+                    HStack { Text("Edit as Text"); Image(systemName: "square.and.pencil") }
+                }
+            }
+
+            if navigable {
+                Button(action: packFolder) {
+                    HStack { Text("Export Folder as ZIP"); Image(systemName: "archivebox") }
+                }
+            } else {
                 ShareLink(item: Self.shareURL(for: item)) {
                     HStack { Text("Export / Share"); Image(systemName: "square.and.arrow.up") }
                 }
                 Button(action: { _ = engine.downloadToDocuments(for: item) }) {
-                    HStack { Text("Download to Documents"); Image(systemName: "arrow.down.circle") }
+                    HStack {
+                        Text(SosliEngine.sqliteSidecars(for: item.path).isEmpty
+                             ? "Download to Documents"
+                             : "Download with WAL bundle")
+                        Image(systemName: "arrow.down.circle")
+                    }
+                }
+                if resolvedMagic.isSQLite || (item.name as NSString).pathExtension.lowercased() == "db" {
+                    Button(action: { engine.exportSQLiteBundle(for: item) { url in
+                        if let url { shareBox = SosliShareBox(url) }
+                    } }) {
+                        HStack { Text("Export DB + WAL (.zip)"); Image(systemName: "cylinder.split.1x2") }
+                    }
                 }
             }
-            Button(role: .destructive, action: { if engine.removeItem(at: item.path) { onDeleted() } }) { HStack { Text("Delete"); Image(systemName: "trash") } }
+
+            Button(role: .destructive, action: { if engine.removeItem(at: item.path) { onDeleted() } }) {
+                HStack { Text("Delete"); Image(systemName: "trash") }
+            }
         }
-        .sheet(isPresented: $showInfo) {
-            SosliFileInfoView(item: item)
+        .sheet(isPresented: $showInfo) { SosliFileInfoView(item: item) }
+        .sheet(item: $shareBox) { box in
+            SosliShareSheet(url: box.url)
+        }
+    }
+
+    private var content: some View {
+        HStack(spacing: 12) {
+            Image(systemName: iconName)
+                .font(.system(size: 14, weight: .ultraLight))
+                .foregroundColor(rowTint)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.name)
+                        .font(.system(size: 14, weight: .light, design: .serif))
+                        .foregroundColor(item.isLocked ? .white.opacity(0.4) : .white)
+                        .lineLimit(1).truncationMode(.middle)
+                    if item.isLocked {
+                        Text("LOCKED")
+                            .font(.system(size: 7, weight: .bold, design: .monospaced))
+                            .foregroundColor(.orange)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.12))
+                            .cornerRadius(2)
+                    }
+                    if item.isSymlink {
+                        Text("LINK")
+                            .font(.system(size: 7, weight: .bold, design: .monospaced))
+                            .foregroundColor(.cyan)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Color.cyan.opacity(0.12))
+                            .cornerRadius(2)
+                    }
+                }
+                if let target = item.linkTarget {
+                    Text("→ " + target)
+                        .font(.system(size: 8, design: .monospaced))
+                        .foregroundColor(.cyan.opacity(0.6))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Text(detailLine)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(item.isLocked ? .orange.opacity(0.6) : .gray)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Text(item.permissions)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundColor(item.permissions == "RW" ? .red : .green)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Color.white.opacity(0.04)).cornerRadius(2)
+        }
+        .padding(.vertical, 4)
+        .opacity(zipBusy ? 0.4 : 1)
+    }
+
+    /// Metadata line using the type sniffed for this row (listing leaves the
+    /// model's own value as `.data` on purpose — no head reads in the walk).
+    private var detailLine: String { item.detailLine(magic: resolvedMagic) }
+
+    /// Navigates into a folder. For a symlink the target is resolved first
+    /// (`realpath` semantics, hop-limited) so the browser shows the real
+    /// destination instead of a path that can loop back on itself.
+    @State private var pushTarget: String?
+
+    private func openLinkAware() {
+        if item.isSymlink {
+            guard let resolved = SosliSubBrowserView.resolveSymlink(item.path) else {
+                // Circular or over-long chain: refuse instead of hanging.
+                return
+            }
+            pushTarget = resolved
+        } else {
+            pushTarget = item.path
+        }
+    }
+
+    private func sniffIfNeeded() {
+        guard magic == nil, !item.isDirectory, !item.isSymlink, !item.isLocked else { return }
+        let path = item.path
+        DispatchQueue.global(qos: .utility).async {
+            let detected = FileMagic.detect(path: path)
+            DispatchQueue.main.async { if magic == nil { magic = detected } }
+        }
+    }
+
+    private func packFolder() {
+        zipBusy = true
+        engine.exportDirectoryAsZip(at: item.path) { url in
+            DispatchQueue.main.async {
+                zipBusy = false
+                if let url { shareBox = SosliShareBox(url) }
+            }
         }
     }
 
@@ -378,6 +720,66 @@ struct SosliBrowserRow: View {
         }
         // Fallback: share the path itself (works for readable files)
         return URL(fileURLWithPath: item.path)
+    }
+}
+
+/// Identifiable wrapper so an optional URL can drive `.sheet(item:)`.
+struct SosliShareBox: Identifiable {
+    let id = UUID()
+    let url: URL
+    init(_ url: URL) { self.url = url }
+}
+
+/// Minimal export sheet: file name, size and the system share sheet.
+struct SosliShareSheet: View {
+    let url: URL
+    @Environment(\.dismiss) var dismiss
+
+    private var sizeLabel: String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        if let size = attrs?[.size] as? NSNumber {
+            return ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .file)
+        }
+        return "—"
+    }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VStack(spacing: 18) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 40, weight: .ultraLight)).foregroundColor(.white.opacity(0.7))
+                    Text(url.lastPathComponent)
+                        .font(.system(size: 13, weight: .light, design: .monospaced))
+                        .foregroundColor(.white).multilineTextAlignment(.center)
+                    Text(sizeLabel)
+                        .font(.system(size: 10, design: .monospaced)).foregroundColor(.gray)
+                    ShareLink(item: url) {
+                        Text("SHARE / SAVE")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced)).tracking(1.5)
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 24).padding(.vertical, 12)
+                            .background(Capsule().fill(Color.white))
+                    }
+                    Text("Saved in the app's Documents folder.")
+                        .font(.system(size: 9, design: .monospaced)).foregroundColor(.gray.opacity(0.7))
+                }
+                .padding(24)
+            }
+            .navigationTitle("EXPORT")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.6))
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+        .navigationViewStyle(.stack)
     }
 }
 

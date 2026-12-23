@@ -3,15 +3,8 @@ import Darwin
 import Combine
 import os
 
-struct SosliFileItem: Identifiable, Hashable {
-    let id = UUID()
-    let name: String
-    let path: String
-    let isDirectory: Bool
-    let size: Int64
-    let permissions: String
-}
-
+/// `SosliFileItem` lives in Models/SosliFileItem.swift — it now carries the
+/// POSIX type, exact byte size, mtime and lock state for every entry.
 class SosliEngine: ObservableObject {
     @Published var registry: [ExploitPrimitive] = []
     @Published var selectedIndex: Int = 0 { didSet { checkCurrentCompatibility() } }
@@ -26,6 +19,14 @@ class SosliEngine: ObservableObject {
     @Published var exportURL: URL?
     @Published var showHiddenFiles: Bool = (UserDefaults.standard.bool(forKey: "sosli_show_hidden")) {
         didSet { UserDefaults.standard.set(showHiddenFiles, forKey: "sosli_show_hidden") }
+    }
+    /// Folder-view ordering. Persisted so it survives navigation.
+    @Published var sortMode: SosliSortMode = {
+        if let raw = UserDefaults.standard.string(forKey: "sosli_sort_mode"),
+           let mode = SosliSortMode(rawValue: raw) { return mode }
+        return .dateNewest
+    }() {
+        didSet { UserDefaults.standard.set(sortMode.rawValue, forKey: "sosli_sort_mode") }
     }
     /// Globally selected directory-listing backend — applies to all paths
     /// served by any primitive that supports the chosen engine.
@@ -277,23 +278,8 @@ class SosliEngine: ObservableObject {
                     setDiagnostics([], errno: 0)
                 }
                 for fullPath in foundLines {
-                    let name = (fullPath as NSString).lastPathComponent
-                    guard !name.isEmpty else { continue }
-                    var isDir: ObjCBool = false
-                    fm.fileExists(atPath: fullPath, isDirectory: &isDir)
-
-                    var size: Int64 = 0
-                    if !isDir.boolValue {
-                        _ = self.requestJITToken(for: fullPath)
-                        let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-                        if fd >= 0 {
-                            let seekSize = lseek(fd, 0, SEEK_END)
-                            if seekSize >= 0 { size = Int64(seekSize) }
-                            close(fd)
-                        }
-                    }
-                    let isWritable = fm.isWritableFile(atPath: fullPath)
-                    results.append(SosliFileItem(name: name, path: fullPath, isDirectory: isDir.boolValue, size: size, permissions: isWritable ? "RW" : "R"))
+                    guard let item = SosliEngine.makeItem(at: fullPath, engine: self) else { continue }
+                    results.append(item)
                 }
             } else {
                 // No exploit claims this path (e.g. /etc, /usr, /var itself).
@@ -314,19 +300,8 @@ class SosliEngine: ObservableObject {
                 if let files = try? fm.contentsOfDirectory(atPath: path) {
                     for name in files {
                         let fullPath = (path as NSString).appendingPathComponent(name)
-                        var isDir: ObjCBool = false
-                        fm.fileExists(atPath: fullPath, isDirectory: &isDir)
-
-                        if !isDir.boolValue { _ = self.requestJITToken(for: fullPath) }
-                        var size: Int64 = 0
-                        let fd = open(fullPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-                        if fd >= 0 {
-                            let seekSize = lseek(fd, 0, SEEK_END)
-                            if seekSize >= 0 { size = Int64(seekSize) }
-                            close(fd)
-                        }
-                        let isWritable = fm.isWritableFile(atPath: fullPath)
-                        results.append(SosliFileItem(name: name, path: fullPath, isDirectory: isDir.boolValue, size: size, permissions: isWritable ? "RW" : "R"))
+                        guard let item = SosliEngine.makeItem(at: fullPath, engine: self) else { continue }
+                        results.append(item)
                     }
                 }
             }
@@ -335,31 +310,388 @@ class SosliEngine: ObservableObject {
         }
     }
 
-    // Global recursive iPhone deep search over inodes on a background thread
-    func deepSearchFiles(query: String, completion: @escaping ([SosliFileItem]) -> Void) {
-        guard !query.isEmpty else { completion([]); return }
-        let engine = listEngine // capture on main — background must not touch @Published
-        DispatchQueue.global(qos: .userInteractive).async {
-            var searchResults: [SosliFileItem] = []
-            let fm = FileManager.default
-            let lowered = query.lowercased()
+    /// Builds one browser row from POSIX metadata only.
+    ///
+    /// `lstat` (not `stat`) is the source of truth: it reports symlinks as
+    /// symlinks, never follows a link out of the sandbox, and works on entries
+    /// whose contents are unreadable. A failing entry becomes a `[Locked]` row
+    /// instead of aborting the whole listing.
+    static func makeItem(at fullPath: String, engine: SosliEngine?) -> SosliFileItem? {
+        let name = (fullPath as NSString).lastPathComponent
+        guard !name.isEmpty else { return nil }
 
-            // Scan all unlocked base paths in parallel — each through its responsible exploit
-            for root in self.discoveredContainers {
-                guard let exploit = self.exploit(for: root) else { continue }
-                for subPath in exploit.listDirectory(at: root, maxInode: 150000, engine: engine) {
-                    let name = (subPath as NSString).lastPathComponent
-                    if name.lowercased().contains(lowered) {
-                        var isDir: ObjCBool = false
-                        fm.fileExists(atPath: subPath, isDirectory: &isDir)
-                        let isWritable = fm.isWritableFile(atPath: subPath)
-                        searchResults.append(SosliFileItem(name: name, path: subPath, isDirectory: isDir.boolValue, size: 0, permissions: isWritable ? "RW" : "R"))
-                    }
-                }
+        var st: stat = stat()
+        let statOK = Darwin.lstat(fullPath, &st) == 0
+
+        var kind: SosliFileKind = .unknown
+        if statOK {
+            switch st.st_mode & S_IFMT {
+            case S_IFDIR:  kind = .directory
+            case S_IFREG:  kind = .file
+            case S_IFLNK:  kind = .symlink
+            case S_IFIFO:  kind = .fifo
+            case S_IFSOCK: kind = .socket
+            case S_IFCHR, S_IFBLK: kind = .device
+            default:       kind = .unknown
             }
-            DispatchQueue.main.async { completion(searchResults) }
+        }
+
+        var linkTarget: String?
+        if kind == .symlink {
+            var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+            if readlink(fullPath, &buf, buf.count - 1) > 0 {
+                linkTarget = String(cString: buf)
+            }
+        }
+
+        // A symlink to a directory is navigable — decide from the target, but
+        // keep the row typed as a symlink.
+        var navigable = kind == .directory
+        if kind == .symlink {
+            var target: stat = stat()
+            navigable = fstatat(AT_FDCWD, fullPath, &target, 0) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+        }
+
+        let size = Int64(st.st_size)
+        let modified: Date? = statOK
+            ? Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)
+                   + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000)
+            : nil
+        let changed: Date? = statOK
+            ? Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec))
+            : nil
+        let writable = statOK && (st.st_mode & S_IWUSR) != 0
+
+        // Locked = we cannot even stat it, or it refuses a read probe.
+        // `access` is one cheap syscall — no descriptor churn per entry, which
+        // matters on folders with thousands of files.
+        var locked = !statOK
+        if !locked, !navigable {
+            locked = access(fullPath, R_OK) != 0
+        }
+
+        // Magic bytes are deliberately NOT read here: listing must stay a
+        // pure lstat pass. The row sniffs its own header lazily (FileMagic is
+        // cached by path+size+mtime, so re-renders cost nothing).
+        return SosliFileItem(
+            name: name, path: fullPath, kind: kind, size: size,
+            modified: modified, changed: changed,
+            permissions: writable ? "RW" : "R",
+            isLocked: locked, magic: .data, linkTarget: linkTarget)
+    }
+
+    /// Directory entries that can actually be descended into (folders and
+    /// directory symlinks), for navigation.
+    static func isNavigable(_ item: SosliFileItem) -> Bool {
+        if item.isDirectory { return true }
+        guard item.isSymlink else { return false }
+        var target: stat = stat()
+        return fstatat(AT_FDCWD, item.path, &target, 0) == 0 && (target.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    // MARK: - Recursive scan (find-equivalent)
+
+    /// Live scan state, published for the scan sheet header.
+    @Published var scanRunning: Bool = false
+    @Published var scanProgress: SosliScanProgress = SosliScanProgress()
+    @Published var scanMatches: [SosliFileItem] = []
+    @Published var scanRoot: String = ""
+
+    private var activeScanner: SosliScanner?
+
+    func cancelScan() {
+        activeScanner?.cancel()
+    }
+
+    /// Streams matches into `scanMatches` while the walk runs, so the sheet
+    /// fills up progressively instead of freezing on a 400k-entry tree.
+    /// `onFinish` runs on main with the final result set.
+    func scan(root: String,
+              query: SosliScanQuery,
+              limits: SosliScanner.Limits = SosliScanner.Limits(),
+              onFinish: (([SosliFileItem]) -> Void)? = nil) {
+        cancelScan()
+        let scanner = SosliScanner()
+        activeScanner = scanner
+        scanRunning = true
+        scanProgress = SosliScanProgress()
+        scanMatches = []
+        scanRoot = root
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Every lock-protected path under the sandbox needs its JIT grant
+            // before lstat/open will answer; do it once for the root.
+            _ = self.requestJITToken(for: root)
+
+            // Batched hand-off: one main-thread hop per 120 ms, never per hit.
+            var pending: [SosliFileItem] = []
+            var lastFlush = Date.distantPast
+            func flush() {
+                guard !pending.isEmpty else { return }
+                let batch = pending
+                pending.removeAll()
+                DispatchQueue.main.async { self.scanMatches.append(contentsOf: batch) }
+            }
+
+            // Escape-enabled fallback: when the sandbox refuses a directory but
+            // an exploit holds a handle for that scope, this still returns names.
+            let carriers = self.compatibleExploits
+            let engineSnapshot = self.listEngine
+            let fallback: ((String) -> [String])? = carriers.isEmpty ? nil : { dir in
+                guard let exploit = self.exploit(for: dir) ?? carriers.first else { return [] }
+                return self.listChildren(exploit, at: dir, engine: engineSnapshot)
+            }
+
+            let started = Date()
+            let results = scanner.scan(
+                root: root,
+                query: query,
+                limits: limits,
+                fallbackList: fallback,
+                onProgress: { progress in
+                    flush()
+                    DispatchQueue.main.async { self.scanProgress = progress }
+                },
+                onMatch: { item in
+                    pending.append(item)
+                    if Date().timeIntervalSince(lastFlush) > 0.12 {
+                        lastFlush = Date()
+                        flush()
+                    }
+                })
+            flush()
+
+            let elapsed = String(format: "%.2fs", Date().timeIntervalSince(started))
+            DispatchQueue.main.async {
+                let sorted = query.nameMode == .substring && query.size == .any && query.modifiedWithinMinutes == nil
+                    ? results.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+                    : results
+                self.scanMatches = sorted
+                self.scanRunning = false
+                self.activeScanner = nil
+                self.log.append("\n[Scan] \(root) — \(results.count) hits in \(elapsed) [\(query.summary)]")
+                onFinish?(sorted)
+            }
         }
     }
+
+    /// Deep search that honours the same query model but starts from every
+    /// discovered container (used by the browser's global search field).
+    func scanAllContainers(query: SosliScanQuery, onFinish: (([SosliFileItem]) -> Void)? = nil) {
+        cancelScan()
+        let scanner = SosliScanner()
+        activeScanner = scanner
+        scanRunning = true
+        scanProgress = SosliScanProgress()
+        scanMatches = []
+        scanRoot = "ALL CONTAINERS"
+
+        let roots = discoveredContainers
+        DispatchQueue.global(qos: .userInitiated).async {
+            var merged: [SosliFileItem] = []
+            var seen = Set<String>()
+            for root in roots {
+                if scanner.isCancelledPublic { break }
+                _ = self.requestJITToken(for: root)
+                let slice = scanner.scan(
+                    root: root,
+                    query: query,
+                    limits: SosliScanner.Limits(maxEntries: 120_000, maxMatches: 5_000, maxSeconds: 20),
+                    onProgress: { progress in
+                        DispatchQueue.main.async { self.scanProgress = progress }
+                    },
+                    onMatch: nil)
+                for item in slice where seen.insert(item.path).inserted {
+                    merged.append(item)
+                }
+            }
+            DispatchQueue.main.async {
+                self.scanMatches = merged.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+                self.scanRunning = false
+                self.activeScanner = nil
+                self.log.append("\n[Scan] all containers — \(merged.count) hits [\(query.summary)]")
+                onFinish?(self.scanMatches)
+            }
+        }
+    }
+
+    // MARK: - Export: SQLite WAL bundling (item 9)
+
+    /// Sidecar files that belong to a SQLite database. Without `-wal` the
+    /// freshest rows are invisible; `-shm` keeps the shared-memory index
+    /// consistent when opened read-only later.
+    static func sqliteSidecars(for path: String) -> [String] {
+        ["-wal", "-shm"].map { path + $0 }.filter { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// Exports a database together with its WAL/SHM sidecars. A single-file
+    /// database is copied plainly; a database with sidecars is packed into one
+    /// ZIP so the trio cannot be separated in transit.
+    /// Completion runs on main with the resulting URL (or nil).
+    func exportSQLiteBundle(for item: SosliFileItem, completion: @escaping (URL?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            let sidecars = SosliEngine.sqliteSidecars(for: item.path)
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let base = (item.name as NSString).deletingPathExtension
+            let stamp = Self.timestampSuffix()
+
+            // Plain single file: a WAL-less DB is fine on its own.
+            if sidecars.isEmpty {
+                let dest = Self.uniqueURL(in: docs, name: item.name)
+                do {
+                    try fm.copyItem(atPath: item.path, toPath: dest.path)
+                    let msg = "\n[Export] \(item.name) -> Documents/(\(dest.lastPathComponent)) (no WAL present)"
+                    DispatchQueue.main.async { self.log.append(msg); completion(dest) }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.log.append("\n[Export] FAILED \(item.name): \(error.localizedDescription)")
+                        completion(nil)
+                    }
+                }
+                return
+            }
+
+            let zipURL = Self.uniqueURL(in: docs, name: "\(base)-wal-bundle-\(stamp).zip")
+            do {
+                let writer = try SosliZipWriter(destination: zipURL)
+                do {
+                    try writer.addFile(archivePath: item.name, sourcePath: item.path, modified: item.modified)
+                    for sidecar in sidecars {
+                        let sideName = (sidecar as NSString).lastPathComponent
+                        guard let attrs = try? fm.attributesOfItem(atPath: sidecar),
+                              let size = attrs[.size] as? Int64 else { continue }
+                        if size == 0 { continue } // an empty WAL holds nothing
+                        try writer.addFile(archivePath: sideName, sourcePath: sidecar,
+                                           modified: attrs[.modificationDate] as? Date)
+                    }
+                    let bytes = try writer.finish()
+                    let names = ([item.name] + sidecars.map { ($0 as NSString).lastPathComponent })
+                        .joined(separator: " + ")
+                    let msg = "\n[Export] WAL bundle \(names) -> Documents/(\(zipURL.lastPathComponent)) [\(bytes) B]"
+                    DispatchQueue.main.async { self.log.append(msg); completion(zipURL) }
+                } catch {
+                    writer.abort()
+                    throw error
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.log.append("\n[Export] FAILED bundle \(item.name): \(error.localizedDescription)")
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    // MARK: - Export: folder as ZIP (item 10)
+
+    /// Packs a directory tree into one .zip. Locked subtrees (EPERM/EACCES) are
+    /// skipped without aborting; symlinks are stored as links, never followed,
+    /// so a crafted link cannot pull /var into the archive.
+    func exportDirectoryAsZip(at path: String,
+                              progress: ((Int) -> Void)? = nil,
+                              completion: @escaping (URL?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let folderName = (path as NSString).lastPathComponent.isEmpty ? "root" : (path as NSString).lastPathComponent
+            let zipURL = Self.uniqueURL(in: docs, name: "\(folderName)-\(Self.timestampSuffix()).zip")
+
+            let writer: SosliZipWriter
+            do { writer = try SosliZipWriter(destination: zipURL) }
+            catch {
+                DispatchQueue.main.async {
+                    self.log.append("\n[Zip] FAILED create: \(error.localizedDescription)")
+                    completion(nil)
+                }
+                return
+            }
+
+            var added = 0, skipped = 0
+            var stack: [(path: String, archivePath: String)] = [(path, folderName)]
+
+            while let (dir, archiveDir) = stack.popLast() {
+                guard let handle = opendir(dir) else { skipped += 1; continue }
+                var names: [String] = []
+                while let entry = readdir(handle) {
+                    let name = withUnsafeBytes(of: entry.pointee.d_name) { raw -> String in
+                        String(cString: raw.baseAddress!.assumingMemoryBound(to: CChar.self))
+                    }
+                    if name == "." || name == ".." { continue }
+                    names.append(name)
+                }
+                closedir(handle)
+
+                for name in names {
+                    let full = (dir as NSString).appendingPathComponent(name)
+                    let archivePath = archiveDir + "/" + name
+                    var st: stat = stat()
+                    guard Darwin.lstat(full, &st) == 0 else { skipped += 1; continue }
+                    let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+
+                    switch st.st_mode & S_IFMT {
+                    case S_IFDIR:
+                        stack.append((full, archivePath))
+                    case S_IFLNK:
+                        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+                        let n = readlink(full, &buf, buf.count - 1)
+                        let target = n > 0 ? String(cString: buf) : ""
+                        do { try writer.addSymlink(archivePath: archivePath, sourcePath: full,
+                                                   target: target, modified: mtime); added += 1 }
+                        catch { skipped += 1 }
+                    case S_IFREG:
+                        do { try writer.addFile(archivePath: archivePath, sourcePath: full, modified: mtime); added += 1 }
+                        catch { skipped += 1 }
+                    default:
+                        skipped += 1
+                    }
+                    if added % 50 == 0 { progress?(added) }
+                }
+            }
+
+            do {
+                let bytes = try writer.finish()
+                let msg = "\n[Zip] \(folderName) -> Documents/(\(zipURL.lastPathComponent)) — \(added) entries, \(skipped) skipped, \(bytes) B"
+                DispatchQueue.main.async {
+                    self.log.append(msg)
+                    completion(zipURL)
+                }
+            } catch {
+                writer.abort()
+                DispatchQueue.main.async {
+                    self.log.append("\n[Zip] FAILED \(folderName): \(error.localizedDescription)")
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    // MARK: - Path helpers
+
+    static func timestampSuffix() -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        return fmt.string(from: Date())
+    }
+
+    static func uniqueURL(in directory: URL, name: String) -> URL {
+        var dest = directory.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let base = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            var i = 1
+            repeat {
+                let suffix = ext.isEmpty ? " \(i)" : " \(i).\(ext)"
+                dest = directory.appendingPathComponent(base + suffix)
+                i += 1
+            } while FileManager.default.fileExists(atPath: dest.path)
+        }
+        return dest
+    }
+
+    // Global deep search now lives in `scanAllContainers(query:)`, which walks
+    // recursively through SosliScanner instead of one flat listing per root.
 
     // MARK: - Cache Cleaner (Section 1 — ACTIONS)
 
@@ -640,7 +972,24 @@ class SosliEngine: ObservableObject {
 
     /// Copies any file into the app sandbox's Documents directory.
     /// Works for every file type; handles name collisions automatically.
+    ///
+    /// SQLite databases are special-cased: if a `-wal`/`-shm` sidecar sits next
+    /// to them, all three are packed into one archive instead of copying a
+    /// database whose newest rows still live in the journal.
+    @discardableResult
     func downloadToDocuments(for item: SosliFileItem) -> Bool {
+        let ext = (item.name as NSString).pathExtension.lowercased()
+        // Listing no longer sniffs magic, so a DB without an extension must be
+        // recognised here — otherwise its WAL would be left behind.
+        let detected = item.isDirectory ? FileMagicType.data
+            : (item.magic != .data ? item.magic : FileMagic.detect(path: item.path))
+        let looksSQLite = ["db", "sqlite", "sqlite3", "db3"].contains(ext) || detected.isSQLite
+        if !item.isDirectory, looksSQLite, !SosliEngine.sqliteSidecars(for: item.path).isEmpty {
+            // Bundling is a background job; the UI call site is fire-and-forget.
+            exportSQLiteBundle(for: item) { _ in }
+            return true
+        }
+
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         var dest = docs.appendingPathComponent(item.name)
 

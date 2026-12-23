@@ -7,6 +7,12 @@
     "…" : {
 
     },
+    "… %lld more — refine the filters" : {
+
+    },
+    "/var/mobile/..." : {
+
+    },
     "%@ (%lld)" : {
       "localizations" : {
         "en" : {
@@ -30,11 +36,18 @@
         }
       }
     },
-    "%lld b" : {
-
-    },
     "%lld FILES" : {
 
+    },
+    "%lld level%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld level%2$@"
+          }
+        }
+      }
     },
     "0 CONTAINERS REACHABLE" : {
 
@@ -42,10 +55,16 @@
     "0 ENTRIES" : {
 
     },
+    "absolute path" : {
+
+    },
     "App Utilities" : {
 
     },
     "Backend" : {
+
+    },
+    "Bookmark This Folder" : {
 
     },
     "Bookmarks" : {
@@ -55,6 +74,9 @@
 
     },
     "BROWSER" : {
+
+    },
+    "bytes" : {
 
     },
     "CACHE CLEANER" : {
@@ -90,16 +112,37 @@
     "Delete" : {
 
     },
+    "DEPTH" : {
+
+    },
     "Directory Name" : {
 
     },
     "Download to Documents" : {
 
     },
+    "Download with WAL bundle" : {
+
+    },
+    "Edit as Text" : {
+
+    },
     "ESCAPE NOT GRANTED — RUN EXPLOIT FIRST" : {
 
     },
+    "Export" : {
+
+    },
+    "EXPORT" : {
+
+    },
     "Export / Share" : {
+
+    },
+    "Export DB + WAL (.zip)" : {
+
+    },
+    "Export Folder as ZIP" : {
 
     },
     "File Name" : {
@@ -108,10 +151,19 @@
     "File System Roots" : {
 
     },
+    "Filter folder..." : {
+
+    },
     "Global iPhone Search Results" : {
 
     },
+    "GO" : {
+
+    },
     "Hide Hidden Files" : {
+
+    },
+    "Hide Path Bar" : {
 
     },
     "Info" : {
@@ -120,7 +172,13 @@
     "LAUNCH BROWSER" : {
 
     },
+    "Limit how deep the scan goes" : {
+
+    },
     "Link" : {
+
+    },
+    "LINK" : {
 
     },
     "Link Name" : {
@@ -132,13 +190,22 @@
     "LISTING FAILED — NO ACCESS" : {
 
     },
+    "LOCKED" : {
+
+    },
     "LOGSTREAM" : {
 
     },
     "MANUAL ENGINES (SLOW)" : {
 
     },
+    "max" : {
+
+    },
     "Migrate" : {
+
+    },
+    "Modified recently" : {
 
     },
     "New Directory" : {
@@ -168,7 +235,13 @@
     "NO FILES" : {
 
     },
+    "No matches." : {
+
+    },
     "NOTIFY ALL (RELOAD SETTINGS)" : {
+
+    },
+    "OK" : {
 
     },
     "Open any folder and tap the bookmark icon in the toolbar to pin it here." : {
@@ -180,7 +253,13 @@
     "opendir errno: %d" : {
 
     },
+    "PACKING ZIP — %lld entries" : {
+
+    },
     "Paste" : {
+
+    },
+    "Path Bar…" : {
 
     },
     "Primitive" : {
@@ -192,10 +271,19 @@
     "PRIMITIVES" : {
 
     },
+    "Quick Bookmarks" : {
+
+    },
     "Quick Roots" : {
 
     },
+    "Quick Scan (recursive)" : {
+
+    },
     "Remove" : {
+
+    },
+    "Remove Bookmark" : {
 
     },
     "Rename" : {
@@ -222,31 +310,58 @@
     "SAVE" : {
 
     },
+    "Saved in the app's Documents folder." : {
+
+    },
     "SCAN" : {
+
+    },
+    "Scan Root" : {
+
+    },
+    "SCANNING…" : {
 
     },
     "Search everywhere..." : {
 
     },
-    "Search folder..." : {
+    "Selected engine not supported by %@ — falls back to native listing." : {
 
     },
-    "Selected engine not supported by %@ — falls back to native listing." : {
+    "Set" : {
+
+    },
+    "SHARE / SAVE" : {
 
     },
     "Show Hidden Files" : {
 
     },
-    "size locked" : {
+    "Size constraint" : {
+
+    },
+    "Sort" : {
+
+    },
+    "SORT" : {
 
     },
     "SOSLI" : {
+
+    },
+    "START SCAN" : {
 
     },
     "STATUS · RESTRICTED" : {
 
     },
     "STATUS · UNBOUNDED" : {
+
+    },
+    "STOP" : {
+
+    },
+    "substring, exact name, glob or UUID" : {
 
     },
     "Supported by current" : {
@@ -262,6 +377,9 @@
 
     },
     "TOTAL" : {
+
+    },
+    "Unlimited — bounded only by the safety caps (400k entries / 45 s)." : {
 
     },
     "Vector Node" : {
