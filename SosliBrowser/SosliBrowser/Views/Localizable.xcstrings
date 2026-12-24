@@ -143,6 +143,9 @@
     "Delete" : {
 
     },
+    "Deliver without coordinator" : {
+
+    },
     "DEPTH" : {
 
     },
@@ -171,6 +174,9 @@
 
     },
     "Enable editing?" : {
+
+    },
+    "ENTRY DIAGNOSTIC" : {
 
     },
     "ESCAPE NOT GRANTED — RUN EXPLOIT FIRST" : {
@@ -386,6 +392,9 @@
     "RUN" : {
 
     },
+    "RUN DIAGNOSTIC" : {
+
+    },
     "Run graph" : {
 
     },
@@ -519,6 +528,9 @@
 
     },
     "Writes go directly into the live database at\n%@\n\nThis is a system file. Editing it can corrupt the app that owns it. Make sure you have a copy first." : {
+
+    },
+    "Writes placeholder + dictionary only. Nothing commits them — an observation run, not a working chain." : {
 
     },
     "YES" : {

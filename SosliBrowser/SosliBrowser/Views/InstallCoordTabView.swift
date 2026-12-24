@@ -32,11 +32,13 @@ struct InstallCoordTabView: View {
     @State private var relativePath: String = "en.lproj/InfoPlist.strings"
     @State private var payloadText: String = InstallCoordTabView.defaultPayload
     @State private var useBackup = true
+    @State private var allowWithoutCoordinator = false
     @State private var confirmRun = false
     @State private var running = false
     @State private var triggerLog: String = ""
     @State private var showLog = false
     @State private var triggerResult: String?
+    @State private var diagnosing = false
 
     private static let defaultPayload = """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -58,6 +60,7 @@ struct InstallCoordTabView: View {
         ScrollView {
             VStack(spacing: 18) {
                 targetSection
+                diagnoseSection
                 triggerSection
                 scopeInfo
             }
@@ -181,6 +184,18 @@ struct InstallCoordTabView: View {
             }
             .tint(.white)
 
+            Toggle(isOn: $allowWithoutCoordinator) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Deliver without coordinator")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.7))
+                    Text("Writes placeholder + dictionary only. Nothing commits them — an observation run, not a working chain.")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundColor(.gray.opacity(0.8))
+                }
+            }
+            .tint(.orange)
+
             Button(action: { confirmRun = true }) {
                 HStack(spacing: 10) {
                     if running {
@@ -223,6 +238,40 @@ struct InstallCoordTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 1)
                         .stroke(Color.white.opacity(0.06), lineWidth: 0.5))
             }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.02))
+        .overlay(RoundedRectangle(cornerRadius: 1)
+            .stroke(Color.white.opacity(0.04), lineWidth: 0.5))
+    }
+
+    /// Entry diagnostic: one query per documented partDomain, no lease kept.
+    /// Answers "is class 13 refused, or does it resolve without a token?" — the
+    /// question the browse view cannot answer, because empty and unreachable
+    /// look identical there.
+    private var diagnoseSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("ENTRY DIAGNOSTIC")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundColor(.gray).tracking(2)
+
+            Button(action: runDiagnose) {
+                HStack(spacing: 10) {
+                    if diagnosing {
+                        ProgressView().tint(.white).scaleEffect(0.8)
+                    } else {
+                        Text("RUN DIAGNOSTIC")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .tracking(2)
+                    }
+                }
+                .foregroundColor(.white.opacity(0.85))
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .background(Color.white.opacity(0.03))
+                .overlay(RoundedRectangle(cornerRadius: 1)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+            }
+            .disabled(diagnosing)
         }
         .padding(14)
         .background(Color.white.opacity(0.02))
@@ -333,6 +382,28 @@ struct InstallCoordTabView: View {
         }
     }
 
+    private func runDiagnose() {
+        diagnosing = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var report = ""
+            if let raw = installcoord_diagnose() {
+                report = String(cString: raw)
+                free(raw)
+            }
+
+            DispatchQueue.main.async {
+                diagnosing = false
+                triggerLog = report
+                showLog = report.isEmpty ? false : true
+                if report.isEmpty {
+                    triggerResult = "Diagnostic produced no output."
+                }
+            }
+        }
+    }
+
     private func runTrigger() {
         let relative = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = Data(payloadText.utf8)
@@ -358,6 +429,7 @@ struct InstallCoordTabView: View {
                             raw.baseAddress,
                             raw.count,
                             backupCString,
+                            allowWithoutCoordinator,
                             &logPointer,
                             &touched)
                     }

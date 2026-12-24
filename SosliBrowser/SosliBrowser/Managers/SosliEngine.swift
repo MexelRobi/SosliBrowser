@@ -364,16 +364,19 @@ class SosliEngine: ObservableObject {
                 // Overlay only when nothing was found AND the folder is actually
                 // inaccessible. A genuinely empty folder stays silent.
                 if foundLines.isEmpty && errno != 0 {
-                    // geod's scope only exists after a per-directory container
-                    // query, and fetchDirectory fires that fire-and-forget — so
-                    // the first visit always said NO ACCESS. Ask synchronously
-                    // here (geod only) and report the real result.
+                    // geod and installcoord both grant through a per-directory
+                    // container query, and fetchDirectory fires that
+                    // fire-and-forget — so the first visit always said NO
+                    // ACCESS. Ask synchronously here and report the real result.
                     var grantLines: [String] = []
-                    if exploit.name == "geod" {
+                    if exploit.name == "geod" || exploit.name == "installcoord" {
                         let handle = exploit.runJIT(for: path)
+                        let detail = exploit.name == "geod"
+                            ? SosliEngine.lastGrantDetail()
+                            : SosliEngine.installCoordDetail()
                         grantLines.append(handle >= 0
                             ? "grant: handle \(handle)"
-                            : "grant: refused (\(handle)) — \(SosliEngine.lastGrantDetail())")
+                            : "grant: refused (\(handle)) — \(detail)")
                         if handle >= 0, let names = try? fm.contentsOfDirectory(atPath: path), !names.isEmpty {
                             let fullPaths = names.map { (path as NSString).appendingPathComponent($0) }
                             results = SosliEngine.buildItems(for: fullPaths)
@@ -423,6 +426,14 @@ class SosliEngine: ObservableObject {
     /// WHY the grant failed instead of only that access was refused.
     static func lastGrantDetail() -> String {
         guard let raw = geod_status() else { return "no detail" }
+        defer { free(raw) }
+        let detail = String(cString: raw)
+        return detail.isEmpty ? "no detail" : detail
+    }
+
+    /// Same for installcoord: the class-13 status line of the last grant.
+    static func installCoordDetail() -> String {
+        guard let raw = installcoord_status() else { return "no detail" }
         defer { free(raw) }
         let detail = String(cString: raw)
         return detail.isEmpty ? "no detail" : detail
