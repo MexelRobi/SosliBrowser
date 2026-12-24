@@ -73,6 +73,9 @@
     "App Utilities" : {
 
     },
+    "Back up state files before replacing" : {
+
+    },
     "Backend" : {
 
     },
@@ -161,6 +164,9 @@
     "Edit cell" : {
 
     },
+    "en.lproj/InfoPlist.strings" : {
+
+    },
     "Enable" : {
 
     },
@@ -198,6 +204,9 @@
 
     },
     "GO" : {
+
+    },
+    "GRAPH LOG" : {
 
     },
     "Hide Hidden Files" : {
@@ -377,6 +386,15 @@
     "RUN" : {
 
     },
+    "Run graph" : {
+
+    },
+    "RUN GRAPH" : {
+
+    },
+    "RUN GRAPH (SECOND HALF)" : {
+
+    },
     "RUNNING…" : {
 
     },
@@ -416,6 +434,9 @@
     "Show Hidden Files" : {
 
     },
+    "SHOW LOG" : {
+
+    },
     "Size constraint" : {
 
     },
@@ -432,9 +453,6 @@
 
     },
     "START SCAN" : {
-
-    },
-    "STATE DIRECTORIES" : {
 
     },
     "STATUS · RESTRICTED" : {
@@ -464,6 +482,9 @@
     "TARGET VECTORS (MAPPED)" : {
 
     },
+    "This copies files into PromiseStaging, DataPromises and Coordinators. The daemon may then write to the path you entered." : {
+
+    },
     "THIS DEVICE" : {
 
     },
@@ -488,7 +509,13 @@
     "WRITE ENABLED" : {
 
     },
+    "Write state into installcoordinationd?" : {
+
+    },
     "WRITES" : {
+
+    },
+    "Writes a forged promise graph into the daemon's state directories. installcoordinationd then materializes it and follows the final symlink at <bundle>/<relative path>." : {
 
     },
     "Writes go directly into the live database at\n%@\n\nThis is a system file. Editing it can corrupt the app that owns it. Make sure you have a copy first." : {
