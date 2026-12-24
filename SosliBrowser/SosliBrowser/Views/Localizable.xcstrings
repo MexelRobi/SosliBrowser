@@ -10,6 +10,9 @@
     "… %lld more — refine the filters" : {
 
     },
+    "/private/var/.../Coordinators/<uuid>.plist" : {
+
+    },
     "/var/mobile/..." : {
 
     },
@@ -105,6 +108,9 @@
 
     },
     "Cancel" : {
+
+    },
+    "class 13 · systemgroup.com.apple.installcoordinationd" : {
 
     },
     "CLEAN" : {
@@ -287,6 +293,12 @@
     "OK" : {
 
     },
+    "Only paths below %@ are granted." : {
+
+    },
+    "OPEN" : {
+
+    },
     "Open any folder and tap the bookmark icon in the toolbar to pin it here." : {
 
     },
@@ -297,6 +309,9 @@
 
     },
     "PACKING ZIP — %lld entries" : {
+
+    },
+    "part 3 (Library/Caches) → ../InstallCoordination/<part>" : {
 
     },
     "Paste" : {
@@ -383,6 +398,9 @@
     "SCANNING…" : {
 
     },
+    "SCOPE" : {
+
+    },
     "Search everywhere..." : {
 
     },
@@ -416,6 +434,9 @@
     "START SCAN" : {
 
     },
+    "STATE DIRECTORIES" : {
+
+    },
     "STATUS · RESTRICTED" : {
 
     },
@@ -435,6 +456,9 @@
 
     },
     "Target Path" : {
+
+    },
+    "TARGET PLIST" : {
 
     },
     "TARGET VECTORS (MAPPED)" : {

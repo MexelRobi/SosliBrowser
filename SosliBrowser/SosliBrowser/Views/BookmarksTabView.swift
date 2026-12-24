@@ -16,6 +16,9 @@ struct BookmarksTabView: View {
         // MobileGestalt cache — the fixed directory the geod class-12 traversal
         // opens (read/write). Served by GeodPrimitive.
         GeodPrimitive.cacheDirectory,
+        // InstallCoordination state tree — the directory the class-13
+        // traversal opens (read/write). Served by InstallCoordPrimitive.
+        InstallCoordPrimitive.root,
     ]
 
     var body: some View {
