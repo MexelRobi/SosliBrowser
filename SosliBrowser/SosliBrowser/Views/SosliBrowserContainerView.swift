@@ -7,7 +7,7 @@ struct SosliBrowserContainerView: View {
     @ObservedObject var engine: SosliEngine
     @State private var tab: Tab = .browser
 
-    enum Tab { case browser, bookmarks, clean, installcoord }
+    enum Tab { case browser, bookmarks, clean }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,7 +16,6 @@ struct SosliBrowserContainerView: View {
                 tabButton("BROWSER", tag: .browser)
                 tabButton("BOOKMARKS", tag: .bookmarks)
                 tabButton("CLEAN", tag: .clean)
-                tabButton("INSTALLCOORD", tag: .installcoord)
                 Spacer()
             }
             .padding(.horizontal, 16)
@@ -30,10 +29,8 @@ struct SosliBrowserContainerView: View {
                 SosliSubBrowserView(engine: engine, currentPath: "/")
             } else if tab == .bookmarks {
                 BookmarksTabView(engine: engine)
-            } else if tab == .clean {
-                CacheCleanerView(engine: engine)
             } else {
-                InstallCoordTabView(engine: engine)
+                CacheCleanerView(engine: engine)
             }
         }
         .background(Color.black.ignoresSafeArea())
