@@ -13,6 +13,9 @@ struct BookmarksTabView: View {
         "/var/mobile/Containers/Data/Application",
         "/private/var/mobile/Library",
         "/private/var/mobile/Media",
+        // MobileGestalt cache — the fixed directory the geod class-12 traversal
+        // opens (read/write). Served by GeodPrimitive.
+        GeodPrimitive.cacheDirectory,
     ]
 
     var body: some View {

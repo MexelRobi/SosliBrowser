@@ -4,6 +4,7 @@
 
 #import "bad_query.h"
 #import "respring.h"
+#import "Exploits/geod/geod.h"
 #import "Exploits/hotd0g/Hotd0gShim.h"
 #import "Exploits/worse_query/worse_query.h"
 #import "Exploits/worse_query/pathleak.h"
