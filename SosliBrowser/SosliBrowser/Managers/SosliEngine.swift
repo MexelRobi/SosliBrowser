@@ -91,39 +91,80 @@ class SosliEngine: ObservableObject {
 
     /// Which exploit is responsible for this path?
     ///
-    /// A vector root covers itself and its children (forward prefix). Parent
-    /// paths such as `/var` or `/etc` match no vector forward at all, yet they
-    /// must still be routed — otherwise the listing falls through to the
-    /// "no exploit for path" branch and the fallback chain never runs.
-    /// Therefore ancestors match backwards, but are weighted below every real
-    /// forward hit, and the most specific vector wins (not registry order).
+    /// Ranking, in order:
+    ///  1. **Specificity** — a forward hit (the path is inside a vector) beats an
+    ///     ancestor hit (the path merely contains vectors further down).
+    ///  2. **Longest vector** — the most specific owning vector wins.
+    ///  3. **Priority** — explicit per-module rank, so a tie never depends on
+    ///     registry array order.
+    ///
+    /// Ancestor hits matter because parents such as `/var` or `/etc` match no
+    /// vector forward at all; without them the listing would fall through to
+    /// "no exploit for path" and the fallback chain would never run.
     func exploit(for path: String) -> ExploitPrimitive? {
+        routingDecision(for: path)?.exploit
+    }
+
+    /// Full routing trace for one path — the winner plus every module that
+    /// claimed it. The browser shows this when a folder comes back NO ACCESS,
+    /// so "why is this routed to X?" has an answer instead of a guess.
+    func routingDecision(for path: String) -> (exploit: ExploitPrimitive, score: Int, claims: [String])? {
         let currentOS = UIDevice.current.systemVersion
         // /var/... and /private/var/... are the same inode — compare both.
         let variants = path.hasPrefix("/private/var")
             ? [path, String(path.dropFirst("/private".count))]
             : [path, "/private" + path]
 
-        var best: (exploit: ExploitPrimitive, score: Int)? = nil
-        for exploit in compatibleExploits {
+        var best: (exploit: ExploitPrimitive, score: Int)?
+        var bestPriority = Int.max
+        var claims: [String] = []
+
+        // Iterate deterministically: priority first, then name. The registry
+        // array is an execution order, not a routing rule.
+        let ordered = compatibleExploits.sorted {
+            $0.priority == $1.priority ? $0.name < $1.name : $0.priority < $1.priority
+        }
+
+        for exploit in ordered {
+            var moduleBest = 0
+            var moduleHit: String?
             for vector in exploit.availableVectors(for: currentOS) {
                 let score: Int
                 if variants.contains(where: { $0.hasPrefix(vector.path) }) {
-                    // Forward hit: this vector owns the path. Longer vector wins.
+                    // Forward hit: this vector owns the path. Longer = deeper.
                     score = 10_000 + vector.path.count
                 } else if vector.path.hasPrefix(path) {
                     // Ancestor hit: the path contains vectors further down.
-                    // Keep it routable, but rank below any forward hit.
                     score = path.count
                 } else {
                     continue
                 }
-                if best == nil || score > best!.score {
-                    best = (exploit, score)
+                if score > moduleBest {
+                    moduleBest = score
+                    moduleHit = vector.path
                 }
             }
+            guard moduleBest > 0, let hit = moduleHit else { continue }
+            claims.append("\(exploit.name) (p\(exploit.priority)) via \(hit) → \(moduleBest)")
+
+            let priority = exploit.priority
+            let better: Bool
+            if let current = best {
+                if moduleBest != current.score {
+                    better = moduleBest > current.score          // specificity first
+                } else {
+                    better = priority < bestPriority             // then priority
+                }
+            } else {
+                better = true
+            }
+            if better {
+                best = (exploit, moduleBest)
+                bestPriority = priority
+            }
         }
-        return best?.exploit
+        guard let best else { return nil }
+        return (best.exploit, best.score, claims)
     }
 
     // MARK: - Execution
@@ -246,9 +287,25 @@ class SosliEngine: ObservableObject {
     }
 
     func fetchDirectory(at path: String, completion: @escaping ([SosliFileItem]) -> Void) {
-        let responsible = exploit(for: path)
+        let decision = routingDecision(for: path)
+        let responsible = decision?.exploit
         let carriers = compatibleExploits          // captured on main
         let engine = listEngine // capture on main — background must not touch @Published
+
+        // The routing trace is computed here, on main, and handed to the
+        // background block. When a folder comes back NO ACCESS this explains
+        // which module claimed it and whether nobody did.
+        let routingLines: [String] = {
+            guard let decision else {
+                return ["routing: NO MODULE CLAIMS THIS PATH"]
+            }
+            var lines = ["routing: \(decision.exploit.name) (score \(decision.score))"]
+            for claim in decision.claims { lines.append("  claim: \(claim)") }
+            if decision.score < 10_000 {
+                lines.append("  note: only an ANCESTOR vector matched — no module owns this subtree")
+            }
+            return lines
+        }()
 
         DispatchQueue.global(qos: .userInteractive).async {
             func probeErrno(_ p: String) -> Int32 {
@@ -305,7 +362,7 @@ class SosliEngine: ObservableObject {
                 // Overlay only when nothing was found AND the folder is actually
                 // inaccessible. A genuinely empty folder stays silent.
                 if foundLines.isEmpty && errno != 0 {
-                    setDiagnostics(diagnostics, errno: errno)
+                    setDiagnostics(diagnostics + routingLines, errno: errno)
                 } else {
                     setDiagnostics([], errno: 0)
                 }
@@ -315,12 +372,12 @@ class SosliEngine: ObservableObject {
                 // restored afterwards; makeItem is pure apart from the lstat.
                 results = SosliEngine.buildItems(for: foundLines)
             } else {
-                // No exploit claims this path (e.g. /etc, /usr, /var itself).
-                // Plain listing below is the only option — record its outcome
-                // so the UI never shows a blank screen without a reason.
+                // No exploit owns this path. Plain listing is the only option —
+                // record the routing trace plus the errno so the overlay can say
+                // whether nobody claimed the folder or access was refused.
                 let errno = probeErrno(path)
                 if errno != 0 {
-                    setDiagnostics(["no exploit for path", "opendir: errno \(errno)"], errno: errno)
+                    setDiagnostics(routingLines + ["opendir: errno \(errno) (\(Self.errnoName(errno)))"], errno: errno)
                 } else {
                     setDiagnostics([], errno: 0)
                 }
@@ -337,6 +394,21 @@ class SosliEngine: ObservableObject {
             }
             let sorted = results.sorted { $0.isDirectory && !$1.isDirectory }
             DispatchQueue.main.async { completion(sorted) }
+        }
+    }
+
+    /// errno → short name, so the overlay says "EACCES" instead of a bare 13.
+    static func errnoName(_ code: Int32) -> String {
+        switch code {
+        case 0:     return "ok"
+        case 1:     return "EPERM"
+        case 2:     return "ENOENT"
+        case 13:    return "EACCES"
+        case 20:    return "ENOTDIR"
+        case 21:    return "EISDIR"
+        case 36:    return "ENAMETOOLONG"
+        case 60:    return "ELOOP"
+        default:    return "errno \(code)"
         }
     }
 
