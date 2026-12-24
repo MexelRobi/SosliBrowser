@@ -58,7 +58,9 @@ class SosliEngine: ObservableObject {
     var hasActiveExploit: Bool { !activeHandles.isEmpty }
 
     /// All currently compatible modules (the ones allowed to run).
-    var compatibleExploits: [ExploitPrimitive] { registry.filter { $0.isCompatible() } }
+    /// A module blocked for this iOS build never reaches this list, so it can
+    /// neither run nor claim paths.
+    var compatibleExploits: [ExploitPrimitive] { registry.filter { $0.isUsable() } }
 
     /// Aggregated roots across ALL compatible exploits (not just the selected module).
     var activeRoots: [String] {
@@ -79,7 +81,7 @@ class SosliEngine: ObservableObject {
     }
 
     func checkCurrentCompatibility() {
-        self.compatible = current.isCompatible()
+        self.compatible = current.isUsable()
     }
 
     /// Engines tried automatically, in order. `.auto` is the primitive's native
@@ -362,7 +364,26 @@ class SosliEngine: ObservableObject {
                 // Overlay only when nothing was found AND the folder is actually
                 // inaccessible. A genuinely empty folder stays silent.
                 if foundLines.isEmpty && errno != 0 {
-                    setDiagnostics(diagnostics + routingLines, errno: errno)
+                    // geod's scope only exists after a per-directory container
+                    // query, and fetchDirectory fires that fire-and-forget — so
+                    // the first visit always said NO ACCESS. Ask synchronously
+                    // here (geod only) and report the real result.
+                    var grantLines: [String] = []
+                    if exploit.name == "geod" {
+                        let handle = exploit.runJIT(for: path)
+                        grantLines.append(handle >= 0
+                            ? "grant: handle \(handle)"
+                            : "grant: refused (\(handle)) — \(SosliEngine.lastGrantDetail())")
+                        if handle >= 0, let names = try? fm.contentsOfDirectory(atPath: path), !names.isEmpty {
+                            let fullPaths = names.map { (path as NSString).appendingPathComponent($0) }
+                            results = SosliEngine.buildItems(for: fullPaths)
+                            setDiagnostics([], errno: 0)
+                            let sorted = results.sorted { $0.isDirectory && !$1.isDirectory }
+                            DispatchQueue.main.async { completion(sorted) }
+                            return
+                        }
+                    }
+                    setDiagnostics(grantLines + diagnostics + routingLines, errno: errno)
                 } else {
                     setDiagnostics([], errno: 0)
                 }
@@ -395,6 +416,16 @@ class SosliEngine: ObservableObject {
             let sorted = results.sorted { $0.isDirectory && !$1.isDirectory }
             DispatchQueue.main.async { completion(sorted) }
         }
+    }
+
+    /// Detail line of the last geod handshake (resolved path, token state,
+    /// activation result). Empty for other modules — the overlay uses it to say
+    /// WHY the grant failed instead of only that access was refused.
+    static func lastGrantDetail() -> String {
+        guard let raw = geod_status() else { return "no detail" }
+        defer { free(raw) }
+        let detail = String(cString: raw)
+        return detail.isEmpty ? "no detail" : detail
     }
 
     /// errno → short name, so the overlay says "EACCES" instead of a bare 13.

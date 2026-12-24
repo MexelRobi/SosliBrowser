@@ -957,7 +957,34 @@ struct MoreSettingsView: View {
                                     Text("Selected engine not supported by \(engine.current.name) — falls back to native listing.")
                                         .font(.system(size: 9, design: .monospaced)).foregroundColor(.orange.opacity(0.7))
                                 }
+                                if let blocked = engine.current.blockedEntry() {
+                                    Text("BLOCKED on iOS \(UIDevice.current.systemVersion): \(blocked.reason ?? "known broken")")
+                                        .font(.system(size: 9, design: .monospaced)).foregroundColor(.red.opacity(0.8))
+                                }
                             }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
+                        }
+
+                        // Known-broken builds per module — readable without
+                        // digging into the source.
+                        if !engine.current.blockedVersions.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("BLOCKED VERSIONS").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundColor(.gray).tracking(2).padding(.horizontal, 4)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(engine.current.blockedVersions, id: \.version) { entry in
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "nosign").font(.system(size: 10)).foregroundColor(.red.opacity(0.7))
+                                            Text("iOS \(entry.version)").font(.system(size: 12, design: .monospaced)).foregroundColor(.white.opacity(0.7))
+                                            Spacer()
+                                            if entry.matches(UIDevice.current.systemVersion) {
+                                                Text("THIS DEVICE").font(.system(size: 8, weight: .semibold, design: .monospaced)).foregroundColor(.red.opacity(0.8))
+                                            }
+                                        }
+                                        if let reason = entry.reason {
+                                            Text(reason).font(.system(size: 9, design: .monospaced)).foregroundColor(.gray).padding(.leading, 20)
+                                        }
+                                    }
+                                }.padding(16).background(Color.white.opacity(0.02)).overlay(RoundedRectangle(cornerRadius: 1).stroke(Color.white.opacity(0.04), lineWidth: 0.5))
+                            }
                         }
 
                         VStack(alignment: .leading, spacing: 10) {
